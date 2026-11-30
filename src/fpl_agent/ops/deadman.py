@@ -23,14 +23,17 @@ from fpl_agent.ops.common import log, marker_age_sec, notifier
 JOB = "deadman"
 
 #: Maximum age of each job's success marker before it counts as stale.
-#: Watchers run every 30 minutes; three missed runs is a real outage.
-#: Hourly jobs get six hours; the weekly recap a day of slack past its week.
+#: Three missed runs is a real outage. The FPL watchers were slowed on
+#: 2026-11-30 to cut requests to FPL (terms para 28(d); Chucky chose fewer
+#: requests over manual mode): deadlinewatch runs every 2 hours, settlewatch and
+#: prep every 3. channelswatch (not FPL) still runs every 30 minutes, and the
+#: weekly recap gets a day of slack past its week.
 LIMITS_SEC: dict[str, float] = {
-    "settlewatch": 90 * 60,
-    "deadlinewatch": 90 * 60,
+    "settlewatch": 9 * 3600,
+    "deadlinewatch": 6 * 3600,
     "channelswatch": 6 * 3600,
     "recap": 8 * 24 * 3600,
-    "prep": 6 * 3600,
+    "prep": 9 * 3600,
 }
 REPEAT_SEC = 6 * 3600
 WAKE_GRACE_SEC = 30 * 60
