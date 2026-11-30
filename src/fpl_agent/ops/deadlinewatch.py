@@ -3,8 +3,9 @@
 the model's suggestion). If the brief cannot be built, the bare flag list goes
 out instead, so a reminder is never lost to a bug in the extras.
 
-Runs every 30 minutes; each window for each gameweek is sent once, keyed in the
-Telegram record. The flag list comes from the live API at send time — the
+Runs every 2 hours, so the 3-hour reminder lands 1 to 3 hours before the
+deadline. Each window for each gameweek is sent once, keyed in the Telegram
+record. The flag list comes from the live API at send time — the
 point of the 3-hour nudge is to catch a Friday press-conference flag that was
 not there on Thursday.
 """
@@ -140,7 +141,7 @@ def run() -> int:
     # Checked again under the lock: another run may have sent it meanwhile.
     result = telegram.send_once(bot, title, brief.fit(title, body), key=key, within_sec=48 * 3600)
     log(JOB, f"{key}: {'sent' if result.sent else result.reason}")
-    # An unsent brief is retried every 30 minutes; saving each try would
+    # An unsent brief is retried on every run; saving each try would
     # leave one LMS note per attempt.
     if (result.sent or not bot.configured) and not brief.save_note(title, body):
         log(JOB, "LMS note not saved")

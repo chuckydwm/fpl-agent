@@ -1,7 +1,7 @@
 """Pre-deadline prep: capture the desk so the snapshot reflects the latest
 flags and prices, and log the deadline in the manager's timezone.
 
-Runs hourly and captures once per gameweek, inside the 24 hours before the
+Runs every 3 hours and captures once per gameweek, inside the 24 hours before the
 deadline. A failed capture (the LMS down, the network out) is retried the
 next hour instead of waiting a week, which is what happened before GW10.
 

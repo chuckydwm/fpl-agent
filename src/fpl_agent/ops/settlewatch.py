@@ -2,7 +2,7 @@
 
 ``finished`` flips before ``data_checked``; syncing between the two records
 provisional bonus that later moves. So nothing is written until both are true.
-Runs every 30 minutes from launchd — it does not depend on any terminal
+Runs every 3 hours from launchd — it does not depend on any terminal
 staying open, which is exactly what the three previous watchers did and why
 they died.
 

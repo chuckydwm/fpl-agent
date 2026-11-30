@@ -17,7 +17,7 @@
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>PYTHONUNBUFFERED</key><string>1</string>
   </dict>
-  <key>StartInterval</key><integer>1800</integer>
+  <key>StartInterval</key><integer>7200</integer>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>/Users/YOUR_USERNAME/fpl-agent/logs/deadlinewatch.log</string>
   <key>StandardErrorPath</key><string>/Users/YOUR_USERNAME/fpl-agent/logs/deadlinewatch.log</string>
