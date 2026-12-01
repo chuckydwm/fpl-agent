@@ -1,0 +1,26 @@
+# Dependabot version updates, kept light: one check a week, and at most three
+# pull requests open at a time (two for Python, one for GitHub Actions).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      python:
+        patterns: ["*"]
+    ignore:
+      # pyproject.toml holds pulp below 4 on purpose: 4.x breaks `import pulp`
+      # in a clean install. Remove this entry when that pin is lifted.
+      - dependency-name: pulp
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ["*"]
