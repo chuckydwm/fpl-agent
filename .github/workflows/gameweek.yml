@@ -2,12 +2,13 @@ name: Gameweek
 
 # Recommendation only. This workflow reads the public FPL API and publishes a
 # report; it holds no credentials and cannot modify a team.
+#
+# No schedule: the 2026/27 FPL terms, para 28(d), forbid using automated
+# systems to access the Game and extract information from it, and this job
+# runs with the default FPL_SOURCE=api. It ran twice a week until 2026-11-27.
+# The agent is used in manual mode on the owner's Mac instead (README, "Manual
+# mode"). Starting this workflow by hand still makes the same requests.
 on:
-  schedule:
-    # Tuesday 09:00 UTC — after FPL settles the previous gameweek.
-    - cron: "0 9 * * 2"
-    # Friday 11:00 UTC — before the usual Friday 17:30 UTC deadline.
-    - cron: "0 11 * * 5"
   workflow_dispatch:
     inputs:
       horizon:
