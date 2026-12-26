@@ -55,9 +55,9 @@ jobs:
       # platformdirs puts the job state under $XDG_STATE_HOME/fpl-agent.
       XDG_STATE_HOME: ${{ github.workspace }}/.state
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -78,7 +78,7 @@ jobs:
           fi
 
       - name: Restore state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .state
           key: fpl-alerts-state-${{ github.run_id }}
@@ -102,7 +102,7 @@ jobs:
 
       - name: Save state
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .state
           key: fpl-alerts-state-${{ github.run_id }}
