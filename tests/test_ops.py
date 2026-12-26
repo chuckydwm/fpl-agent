@@ -967,3 +967,38 @@ class TestChannelsRetries:
         job.run()
         log = (state_dir / "news.jsonl").read_text().splitlines()
         assert len(log) == 3 and job.tried == []
+
+    def test_a_refused_post_is_not_forgotten_when_many_newer_ones_go_out(self, job, monkeypatch):
+        monkeypatch.setattr(channelswatch, "SENT_KEPT", 3)
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        same = [(f"s{i}", self.T1) for i in range(5)]
+        later = [(f"n{i}", self.T2) for i in range(5)]
+        job.pages = {self.FEED: _atom(("bad", self.T1), *same, *later, ("old", self.T0))}
+        job.refuse = {"bad"}
+        assert len(job.run()[1]) == 11
+        assert job.run() == (1, ["bad"]), "still open, and nothing else goes out twice"
+        job.refuse = set()
+        assert job.run() == (0, ["bad"])
+        assert len(job.state()["sent"][self.FEED]["links"]) == 3, "small again once it is out"
+        assert job.run() == (0, [])
+
+    @pytest.mark.parametrize("first_run", [True, False])
+    def test_a_failed_local_write_is_tried_again(self, job, state_dir, monkeypatch, first_run):
+        monkeypatch.setenv("FPL_LMS_URL", "off")
+        if not first_run:
+            job.pages = {self.FEED: _atom(("old", self.T0))}
+            job.run()
+        job.pages = {self.FEED: _atom(("a", self.T1), ("b", self.T1))}
+
+        def disk_full(posts: list) -> None:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(channelswatch, "append_news", disk_full)
+            with pytest.raises(OSError, match="disk full"):
+                channelswatch.run()
+        job.run()
+        job.run()
+        log = (state_dir / "news.jsonl").read_text()
+        assert log.count("yt.example/a") == 1 and log.count("yt.example/b") == 1

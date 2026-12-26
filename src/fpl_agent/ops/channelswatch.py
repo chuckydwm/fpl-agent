@@ -328,9 +328,17 @@ class Sent:
 
     def add(self, post: Post) -> None:
         self.links[post.link] = post.msg_id
-        if len(self.links) > SENT_KEPT:
+
+    def trim(self, posts: list[Post]) -> None:
+        """Forget the oldest links beyond ``SENT_KEPT``, given the current page.
+
+        The floor rises past what is forgotten, so it can never look fresh again.
+        It stops below a post that is still to go out, or that one would be lost."""
+        waiting = min((p.msg_id for p in self.fresh(posts)), default=None)
+        while len(self.links) > SENT_KEPT:
             oldest = min(self.links, key=self.links.__getitem__)
-            # Raised past what is forgotten, so it can never look fresh again.
+            if waiting is not None and self.links[oldest] >= waiting:
+                break
             self.floor = max(self.floor, self.links.pop(oldest) + 1)
 
     def as_dict(self) -> dict[str, Any]:
@@ -352,7 +360,8 @@ def run() -> int:
     last_ids: dict[str, int] = {k: int(v) for k, v in data.get("last_ids", {}).items()}
     records: dict[str, Any] = dict(data.get("sent", {}))
 
-    def save(key: str, sent: Sent) -> None:
+    def save(key: str, sent: Sent, posts: list[Post]) -> None:
+        sent.trim(posts)
         last_ids[key] = max([last_ids.get(key, 0), *sent.links.values()])
         records[key] = sent.as_dict()
         state.save({**data, "last_ids": last_ids, "sent": records})
@@ -380,8 +389,8 @@ def run() -> int:
             sent = Sent(posts[-1].msg_id)
             for post in sent.fresh(posts):
                 sent.add(post)
-            save(key, sent)
-            append_news(posts)
+            append_news(posts)  # first: a failed write is then tried again
+            save(key, sent, posts)
             log(JOB, f"{key}: first run, starting after {posts[-1].msg_id}")
             continue
         if key in records:
@@ -394,8 +403,8 @@ def run() -> int:
             # The cloud runner: keep the local news log the brief reads.
             for post in fresh:
                 sent.add(post)
-            save(key, sent)
-            append_news(fresh)
+            append_news(fresh)  # first: this file is the delivery here
+            save(key, sent, posts)
             total += len(fresh)
             log(JOB, f"{key}: {len(posts)} parsed, {len(fresh)} new, head {last_ids[key]}")
             continue
@@ -412,7 +421,7 @@ def run() -> int:
                 continue  # not recorded, so the next run tries it again
             refused = 0
             sent.add(post)
-            save(key, sent)
+            save(key, sent, posts)
             append_news([post])
             total += 1
         log(JOB, f"{key}: {len(posts)} parsed, {len(fresh)} new, head {last_ids.get(key, 0)}")
