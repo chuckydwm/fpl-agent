@@ -59,6 +59,13 @@ DEFAULT_FEEDS = (
     "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml",
 )
 
+#: Links remembered per source. A page carries 15 to 50 posts, so this is many
+#: pages deep; older posts are covered by the record's floor.
+SENT_KEPT = 300
+#: Refusals in a row before a source waits for the next run, so a dead LMS is not
+#: tried (and timed out on) for every post.
+GIVE_UP_AFTER = 3
+
 # One chunk per message. Matching across the whole page with a lazy regex was
 # wrong: a photo-only post has no text block, so the match ran on into the
 # NEXT post's text and attributed it to the wrong id. Split first, then match
@@ -167,8 +174,8 @@ def parse_feed(page: str, url: str) -> list[Post]:
     """Items from an RSS 2.0 or Atom feed, oldest first. Pure, and tolerant the same
     way :func:`parse_preview` is: bad XML or an undated item is skipped.
 
-    The id is the publish time in epoch seconds, so "newer than the last
-    one seen" works per feed like a channel's message id. Categories are
+    The id is the publish time in epoch seconds. Two items can share it, so
+    :class:`Sent` tells posts apart by link and uses the id only as a floor. Categories are
     kept in the text because Scout tags each post with the players it covers.
     """
     try:
@@ -304,6 +311,40 @@ def note_payload(post: Post, sport_id: int) -> dict[str, Any]:
     }
 
 
+class Sent:
+    """Which posts of one source are done, by link.
+
+    The newest id alone is not enough: feed ids are publish times, so two posts
+    can share one, and a refused post may be older than one that went out. A post
+    is fresh when its id is at or above ``floor`` and its link is not in ``links``.
+    """
+
+    def __init__(self, floor: int, links: dict[str, int] | None = None) -> None:
+        self.floor = floor
+        self.links = links or {}
+
+    def fresh(self, posts: list[Post]) -> list[Post]:
+        return [p for p in posts if p.msg_id >= self.floor and p.link not in self.links]
+
+    def add(self, post: Post) -> None:
+        self.links[post.link] = post.msg_id
+
+    def trim(self, posts: list[Post]) -> None:
+        """Forget the oldest links beyond ``SENT_KEPT``, given the current page.
+
+        The floor rises past what is forgotten, so it can never look fresh again.
+        It stops below a post that is still to go out, or that one would be lost."""
+        waiting = min((p.msg_id for p in self.fresh(posts)), default=None)
+        while len(self.links) > SENT_KEPT:
+            oldest = min(self.links, key=self.links.__getitem__)
+            if waiting is not None and self.links[oldest] >= waiting:
+                break
+            self.floor = max(self.floor, self.links.pop(oldest) + 1)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"floor": self.floor, "links": self.links}
+
+
 def run() -> int:
     handles = configured_handles()
     feeds = configured_feeds()
@@ -315,7 +356,16 @@ def run() -> int:
     sport_id = int(os.environ.get("FPL_LMS_SPORT_ID", SPORT_ID_DEFAULT))
     state = JobState(JOB)
     data = state.load()
+    # Still written: the newest id done, for the log and for an older version of this job.
     last_ids: dict[str, int] = {k: int(v) for k, v in data.get("last_ids", {}).items()}
+    records: dict[str, Any] = dict(data.get("sent", {}))
+
+    def save(key: str, sent: Sent, posts: list[Post]) -> None:
+        sent.trim(posts)
+        last_ids[key] = max([last_ids.get(key, 0), *sent.links.values()])
+        records[key] = sent.as_dict()
+        state.save({**data, "last_ids": last_ids, "sent": records})
+
     total = 0
     failures = 0
 
@@ -333,37 +383,49 @@ def run() -> int:
             failures += 1
             continue
         posts = parse(page)
-        last = last_ids.get(key, 0)
-        fresh = [p for p in posts if p.msg_id > last]
         # First run: record the current head rather than importing twenty old
         # posts into the LMS — but keep them locally so the next brief has context.
-        if last == 0 and posts:
-            last_ids[key] = posts[-1].msg_id
-            append_news(posts)
+        if not last_ids.get(key) and posts:
+            sent = Sent(posts[-1].msg_id)
+            for post in sent.fresh(posts):
+                sent.add(post)
+            append_news(posts)  # first: a failed write is then tried again
+            save(key, sent, posts)
             log(JOB, f"{key}: first run, starting after {posts[-1].msg_id}")
             continue
+        if key in records:
+            sent = Sent(int(records[key]["floor"]), dict(records[key]["links"]))
+        else:
+            # State from before links were kept: everything up to its id counts as done.
+            sent = Sent(last_ids.get(key, 0) + 1)
+        fresh = sent.fresh(posts)
         if not common.lms_enabled():
             # The cloud runner: keep the local news log the brief reads.
-            if fresh:
-                last_ids[key] = fresh[-1].msg_id
-                append_news(fresh)
-                total += len(fresh)
-            log(JOB, f"{key}: {len(posts)} parsed, {len(fresh)} new, head {last_ids.get(key, 0)}")
+            for post in fresh:
+                sent.add(post)
+            append_news(fresh)  # first: this file is the delivery here
+            save(key, sent, posts)
+            total += len(fresh)
+            log(JOB, f"{key}: {len(posts)} parsed, {len(fresh)} new, head {last_ids[key]}")
             continue
+        refused = 0  # in a row
         for post in fresh:
             try:
                 post_lms("/api/sports/notes", note_payload(post, sport_id))
-                last_ids[key] = post.msg_id
-                append_news([post])
-                total += 1
             except LMSError as exc:
                 log(JOB, f"{key}/{post.msg_id}: LMS refused: {exc}")
                 failures += 1
-                break  # keep order; retry from here next run
+                refused += 1
+                if refused == GIVE_UP_AFTER:
+                    break
+                continue  # not recorded, so the next run tries it again
+            refused = 0
+            sent.add(post)
+            save(key, sent, posts)
+            append_news([post])
+            total += 1
         log(JOB, f"{key}: {len(posts)} parsed, {len(fresh)} new, head {last_ids.get(key, 0)}")
 
-    data["last_ids"] = last_ids
-    state.save(data)
     if failures and not total:
         return 1
     mark_success(JOB)

@@ -799,3 +799,206 @@ class TestSplitRoles:
         assert common.JobState("channelswatch").load()["last_ids"] == {"FPLx": 7}
         logged = channelswatch.news_log_path().read_text().splitlines()
         assert len(logged) == 2
+
+
+def _atom(*entries: tuple[str, str]) -> str:
+    """An Atom feed of (name, ISO time), in the order given."""
+    body = "".join(
+        f'<entry><title>{name}</title><link rel="alternate" href="https://yt.example/{name}"/>'
+        f"<published>{at}</published></entry>"
+        for name, at in entries
+    )
+    return f'<feed xmlns="http://www.w3.org/2005/Atom">{body}</feed>'
+
+
+def _rss(*entries: tuple[str, str]) -> str:
+    body = "".join(
+        f"<item><title>{name}</title><link>https://rss.example/{name}</link>"
+        f"<pubDate>{at}</pubDate></item>"
+        for name, at in entries
+    )
+    return f'<rss version="2.0"><channel>{body}</channel></rss>'
+
+
+def _preview(*ids: int) -> str:
+    return "".join(
+        f'<div data-post="fplnews/{i}"><div class="tgme_widget_message_text">post {i}</div>'
+        f'<time datetime="2026-11-20T10:00:00+00:00"></time></div>'
+        for i in ids
+    )
+
+
+class TestChannelsRetries:
+    """Two runs of the job share one state file; only what failed goes out again."""
+
+    FEED, OTHER = "https://yt.example/feed", "https://rss.example/feed"
+    T0, T1, T2 = (f"2026-11-20T{h}:00:00+00:00" for h in ("10", "11", "12"))
+
+    @pytest.fixture
+    def job(self, state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+        class Job:
+            pages: dict[str, str] = {}
+            refuse: set[str] = set()
+            tried: list[str] = []
+
+            def run(self) -> tuple[int, list[str]]:
+                """The exit code and the links tried, in order."""
+                self.tried = []
+                return channelswatch.run(), self.tried
+
+            def state(self) -> dict:
+                return common.JobState("channelswatch").load()
+
+        job = Job()
+
+        def post(path: str, payload: dict) -> dict:
+            job.tried.append(payload["sourceUrl"].rsplit("/", 1)[1])
+            if job.tried[-1] in job.refuse:
+                raise common.LMSError("refused")
+            return {}
+
+        monkeypatch.setattr(channelswatch, "load_dotenv", lambda: None)
+        monkeypatch.setattr(common, "load_dotenv", lambda: None)
+        monkeypatch.setenv("FPL_LMS_URL", "http://lms.invalid")
+        monkeypatch.setenv("FPL_TELEGRAM_CHANNELS", "")
+        monkeypatch.setenv("FPL_NEWS_FEEDS", self.FEED)
+        monkeypatch.setattr(channelswatch, "_get", lambda url: job.pages[url])
+        monkeypatch.setattr(channelswatch, "post_lms", post)
+        return job
+
+    def test_a_failure_in_the_same_second_as_a_success_is_retried_once(self, job):
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        assert job.run() == (0, []), "the first run only sets the starting point"
+        job.pages = {self.FEED: _atom(("a", self.T1), ("b", self.T1), ("old", self.T0))}
+        job.refuse = {"b"}
+        assert job.run() == (0, ["a", "b"])
+        job.refuse = set()
+        assert job.run() == (0, ["b"])
+        assert job.run() == (0, [])
+
+    def test_a_failure_stays_open_while_newer_entries_go_out(self, job):
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        job.pages = {self.FEED: _atom(("b", self.T2), ("a", self.T1))}
+        job.refuse = {"a"}
+        assert job.run() == (0, ["a", "b"])
+        assert job.run() == (1, ["a"]), "nothing written and one failure is a failed run"
+        job.refuse = set()
+        assert job.run() == (0, ["a"])
+        assert job.run() == (0, [])
+
+    def test_order_on_the_page_and_a_late_twin_do_not_matter(self, job):
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        job.pages = {self.FEED: _atom(("a", self.T1), ("b", self.T1))}
+        assert job.run() == (0, ["a", "b"])
+        job.pages = {self.FEED: _atom(("b", self.T1), ("twin", self.T1), ("a", self.T1))}
+        assert job.run() == (0, ["twin"])
+
+    def test_feeds_and_channels_keep_their_own_record(self, job, monkeypatch):
+        monkeypatch.setenv("FPL_NEWS_FEEDS", f"{self.FEED},{self.OTHER}")
+        monkeypatch.setenv("FPL_TELEGRAM_CHANNELS", "fplnews")
+        tg = channelswatch.PREVIEW.format(handle="fplnews")
+        old, new = "Fri, 20 Nov 2026 10:00:00 +0000", "Fri, 20 Nov 2026 11:00:00 +0000"
+        job.pages = {
+            tg: _preview(1),
+            self.FEED: _atom(("old", self.T0)),
+            self.OTHER: _rss(("rold", old)),
+        }
+        assert job.run() == (0, [])
+        job.pages = {
+            tg: _preview(1, 2, 3),
+            self.FEED: _atom(("a", self.T1)),
+            self.OTHER: _rss(("r1", new), ("r2", new)),
+        }
+        job.refuse = {"2", "r1"}
+        assert job.run() == (0, ["2", "3", "a", "r1", "r2"])
+        job.refuse = set()
+        assert job.run() == (0, ["2", "r1"])
+        assert job.run() == (0, [])
+
+    def test_a_state_file_from_before_carries_on_without_resending(self, job):
+        head = int(datetime.fromisoformat(self.T1).timestamp())
+        common.JobState("channelswatch").save({"last_ids": {self.FEED: head}, "other": 1})
+        job.pages = {self.FEED: _atom(("c", self.T2), ("a", self.T1), ("old", self.T0))}
+        assert job.run() == (0, ["c"])
+        state = job.state()
+        assert state["other"] == 1
+        assert state["last_ids"][self.FEED] == int(datetime.fromisoformat(self.T2).timestamp())
+        assert job.run() == (0, [])
+
+    def test_the_record_stays_small_and_forgetting_never_resends(self, job, monkeypatch):
+        monkeypatch.setattr(channelswatch, "SENT_KEPT", 3)
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        many = [(f"n{i}", f"2026-11-20T11:00:{i:02d}+00:00") for i in range(8)]
+        job.pages = {self.FEED: _atom(*many, ("old", self.T0))}
+        assert len(job.run()[1]) == 8
+        assert len(job.state()["sent"][self.FEED]["links"]) == 3
+        assert job.run() == (0, [])
+
+    def test_a_dead_lms_is_not_tried_for_every_post(self, job):
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        names = [f"n{i}" for i in range(9)]
+        job.pages = {self.FEED: _atom(*((n, self.T1) for n in names))}
+        job.refuse = set(names)
+        code, tried = job.run()
+        assert code == 1 and len(tried) == channelswatch.GIVE_UP_AFTER
+        job.refuse = set()
+        assert sorted(job.run()[1]) == names
+
+    def test_what_went_out_is_kept_when_a_later_source_crashes(self, job, monkeypatch):
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        job.pages = {self.FEED: _atom(("a", self.T1))}
+        monkeypatch.setenv("FPL_NEWS_FEEDS", f"{self.FEED},{self.OTHER}")
+        with pytest.raises(KeyError):  # no page for the second feed
+            channelswatch.run()
+        monkeypatch.setenv("FPL_NEWS_FEEDS", self.FEED)
+        assert job.run() == (0, [])
+
+    def test_without_the_lms_the_local_log_gets_each_post_once(self, job, state_dir, monkeypatch):
+        monkeypatch.setenv("FPL_LMS_URL", "off")
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        job.pages = {self.FEED: _atom(("a", self.T1), ("b", self.T1), ("old", self.T0))}
+        job.run()
+        job.run()
+        log = (state_dir / "news.jsonl").read_text().splitlines()
+        assert len(log) == 3 and job.tried == []
+
+    def test_a_refused_post_is_not_forgotten_when_many_newer_ones_go_out(self, job, monkeypatch):
+        monkeypatch.setattr(channelswatch, "SENT_KEPT", 3)
+        job.pages = {self.FEED: _atom(("old", self.T0))}
+        job.run()
+        same = [(f"s{i}", self.T1) for i in range(5)]
+        later = [(f"n{i}", self.T2) for i in range(5)]
+        job.pages = {self.FEED: _atom(("bad", self.T1), *same, *later, ("old", self.T0))}
+        job.refuse = {"bad"}
+        assert len(job.run()[1]) == 11
+        assert job.run() == (1, ["bad"]), "still open, and nothing else goes out twice"
+        job.refuse = set()
+        assert job.run() == (0, ["bad"])
+        assert len(job.state()["sent"][self.FEED]["links"]) == 3, "small again once it is out"
+        assert job.run() == (0, [])
+
+    @pytest.mark.parametrize("first_run", [True, False])
+    def test_a_failed_local_write_is_tried_again(self, job, state_dir, monkeypatch, first_run):
+        monkeypatch.setenv("FPL_LMS_URL", "off")
+        if not first_run:
+            job.pages = {self.FEED: _atom(("old", self.T0))}
+            job.run()
+        job.pages = {self.FEED: _atom(("a", self.T1), ("b", self.T1))}
+
+        def disk_full(posts: list) -> None:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(channelswatch, "append_news", disk_full)
+            with pytest.raises(OSError, match="disk full"):
+                channelswatch.run()
+        job.run()
+        job.run()
+        log = (state_dir / "news.jsonl").read_text()
+        assert log.count("yt.example/a") == 1 and log.count("yt.example/b") == 1
