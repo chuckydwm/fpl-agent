@@ -221,6 +221,11 @@ def plan(
         "--news",
         help="A JSON file of verified team-news records (see models/team_news.py).",
     ),
+    chips: bool = typer.Option(
+        False,
+        "--chips",
+        help="Also plan with the chips you have left and compare against playing none.",
+    ),
 ) -> None:
     """Recommend transfers, starting XI, captain and bench order."""
 
@@ -240,6 +245,7 @@ def plan(
                     decay=settings.decay,
                     snapshot=Path(snapshot) if snapshot else None,
                     news=Path(news) if news else None,
+                    chips=chips,
                 )
             except SquadStateError as exc:
                 console.print(f"[bold red]Cannot establish your squad:[/bold red] {exc}")
@@ -302,6 +308,14 @@ def plan(
             style = "yellow" if result.versus_hold.marginal else "bold"
             for line in result.versus_hold.describe(names):
                 console.print(f"[{style}]{line}[/{style}]")
+        if result.plan.first.lineup is not None:
+            console.print(
+                f"[dim]Lineup risk GW{result.plan.first.event}: "
+                f"{result.plan.first.lineup.describe()}[/dim]"
+            )
+        if result.chips is not None:
+            for line in result.chips.describe():
+                console.print(f"[bold]{line}[/bold]")
         render_plan(
             result.plan,
             result.bootstrap.element_by_id(),

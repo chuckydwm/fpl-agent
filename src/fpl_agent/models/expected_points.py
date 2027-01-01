@@ -307,3 +307,14 @@ def project_squad(
                 weight=weight,
             )
     return projections
+
+
+def play_chances(
+    projections: dict[tuple[int, int], ExpectedPoints],
+) -> dict[tuple[int, int], float]:
+    """Chance each player plays at all in each gameweek: either game of a
+    double counts (independent games), a blank is zero."""
+    return {
+        key: (1.0 - (1.0 - p.p_appear) ** p.fixtures) if p.fixtures else 0.0
+        for key, p in projections.items()
+    }

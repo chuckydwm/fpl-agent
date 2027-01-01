@@ -127,7 +127,7 @@ def robustness(
     failed = 0
     limit = min(spec.solver_time_limit, time_limit)
     for _ in range(samples):
-        trial = replace(spec, xp=perturb(spec.xp, rng, noise), solver_time_limit=limit)
+        trial = replace(spec, xp=perturb(spec.xp, rng, noise), solver_time_limit=limit, p_play={})
         try:
             plan = optimise(trial)
         except SolverError:
