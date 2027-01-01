@@ -41,7 +41,7 @@ from fpl_agent.config import Settings
 from fpl_agent.models.team_news import NewsFileError
 from fpl_agent.ops import common
 from fpl_agent.ops.common import load_dotenv
-from fpl_agent.optimiser.robust import robustness
+from fpl_agent.optimiser.robust import Scenarios, robustness
 from fpl_agent.pricing import fmt_money
 
 #: Oldest saved copy the CLI will fall back to after a failed fetch.
@@ -221,6 +221,23 @@ def plan(
         "--news",
         help="A JSON file of verified team-news records (see models/team_news.py).",
     ),
+    team_noise: float = typer.Option(
+        0.0, "--team-noise", min=0.0, help="With --robust: extra noise shared by each club."
+    ),
+    rotation: float = typer.Option(
+        0.0,
+        "--rotation",
+        min=0.0,
+        max=1.0,
+        help="With --robust: chance a club rotates in a given week.",
+    ),
+    price_change: float = typer.Option(
+        0.0,
+        "--price-change",
+        min=0.0,
+        max=1.0,
+        help="With --robust: share of prices that move 0.1 before the deadline.",
+    ),
     chips: bool = typer.Option(
         False,
         "--chips",
@@ -326,7 +343,12 @@ def plan(
         )
         if robust and result.spec is not None:
             console.print(f"[dim]Re-solving {robust} times with noisy projections…[/dim]")
-            check = robustness(result.spec, samples=robust)
+            check = robustness(
+                result.spec,
+                samples=robust,
+                scenarios=Scenarios(team_noise, rotation, price_change),
+                p_start={k: v.p_start for k, v in result.projections.items()},
+            )
             for line in check.describe(result.plan, names):
                 console.print(line)
 
@@ -395,10 +417,6 @@ def now() -> None:
     console.print(f"UTC   {utc:%Y-%m-%d %H:%M:%S}")
     local = utc.astimezone(settings.timezone)
     console.print(f"Local {local:%Y-%m-%d %H:%M:%S} {settings.timezone.key}")
-
-
-if __name__ == "__main__":
-    app()
 
 
 @app.command()
@@ -473,3 +491,107 @@ def backtest(
         render_report(reports, average_scores=averages, console=console)
 
     asyncio.run(run())
+
+
+@app.command()
+def evaluate(
+    start: int = typer.Option(2, "--start", help="First origin gameweek"),
+    end: int | None = typer.Option(None, "--end", help="Last gameweek (default: last settled)"),
+    horizon: int = typer.Option(3, "--horizon", help="Gameweeks ahead to score"),
+    limit: int | None = typer.Option(
+        None, "--limit", help="Only the N most-owned players (faster)"
+    ),
+    tune: bool = typer.Option(
+        False, "--tune", help="Also pick the xG weight on earlier weeks only, and score it."
+    ),
+) -> None:
+    """Score the projections out of sample against simple baselines.
+
+    Rolling origins: each gameweek is projected from the data before it and
+    scored once played, by position and horizon, with calibration and the
+    optimiser's realised transfer value. Same data and caveats as backtest.
+    """
+    from fpl_agent.backtest.evaluation import (
+        by_position_and_horizon,
+        calibration,
+        rolling_forecasts,
+        select_xg_weight,
+        transfer_value,
+    )
+
+    async def run() -> None:
+        settings = Settings.from_env()
+        async with FPLClient(cache_ttl=settings.cache_ttl) as client:
+            bootstrap = await get_bootstrap(client)
+            fixtures = await get_fixtures(client)
+            settled = [e.id for e in bootstrap.events if e.is_settled]
+            if len(settled) < 2:
+                console.print("[yellow]Need at least two settled gameweeks.[/yellow]")
+                raise typer.Exit(code=0)
+            last = end or max(settled)
+            pool = bootstrap.elements
+            if limit:
+                pool = sorted(pool, key=lambda e: e.ownership, reverse=True)[:limit]
+            store = await fetch_history(client, pool)
+        teams = bootstrap.team_by_id()
+        origins = [e for e in settled if start <= e <= last]
+        forecasts = rolling_forecasts(store, fixtures, teams, origins=origins, horizon=horizon)
+        table = Table(title="Out-of-sample projections vs baselines", header_style="bold")
+        for column in (
+            "Pos",
+            "H",
+            "N",
+            "xP MAE",
+            "Avg MAE",
+            "Last MAE",
+            "Bias",
+            "Min MAE",
+            "Base min",
+            "Start Brier",
+            "Base Brier",
+        ):
+            table.add_column(column, justify="right")
+        for (position, h), sc in by_position_and_horizon(forecasts).items():
+            table.add_row(
+                position,
+                str(h),
+                str(sc.n),
+                f"{sc.points_mae:.2f}",
+                f"{sc.average_mae:.2f}",
+                f"{sc.last_mae:.2f}",
+                f"{sc.points_bias:+.2f}",
+                f"{sc.minutes_mae:.1f}",
+                f"{sc.baseline_minutes_mae:.1f}",
+                f"{sc.start_brier:.3f}",
+                f"{sc.baseline_start_brier:.3f}",
+                style="bold" if position == "ALL" else "",
+            )
+        console.print(table)
+        console.print("Start calibration (predicted -> happened):")
+        for low, high, predicted, observed, n in calibration(forecasts):
+            console.print(
+                f"  {low:.1f}-{min(high, 1.0):.1f}: {predicted:.0%} -> {observed:.0%} ({n})"
+            )
+        events = [e for e in settled if start <= e <= last]
+        result = replay(
+            store,
+            OptimiserStrategy(horizon=horizon),
+            events=events,
+            fixtures=fixtures,
+            teams=teams,
+        )
+        for tv in transfer_value(result, store, horizons=(1, horizon)):
+            console.print(
+                f"Transfers {tv.position} over {tv.horizon} GW: {tv.mean_gain:+.2f} pts each "
+                f"({tv.transfers})"
+            )
+        if tune:
+            for line in select_xg_weight(store, fixtures, teams, origins=origins).describe():
+                console.print(line)
+        console.print(f"[yellow]{store.provenance.describe()}[/yellow]")
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    app()

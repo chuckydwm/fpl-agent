@@ -69,7 +69,7 @@ def defcon_chance(per_90: float, threshold: int) -> float:
 XG_WEIGHT = 0.7
 
 
-def attacking_input(actual: float, expected: float | None) -> float:
+def attacking_input(actual: float, expected: float | None, xg_weight: float = XG_WEIGHT) -> float:
     """The season total an attacking per-90 rate is built from.
 
     ``expected`` is ``None`` when the data has no xG (hand-built or
@@ -77,7 +77,7 @@ def attacking_input(actual: float, expected: float | None) -> float:
     """
     if expected is None:
         return float(actual)
-    return XG_WEIGHT * expected + (1.0 - XG_WEIGHT) * actual
+    return xg_weight * expected + (1.0 - xg_weight) * actual
 
 
 #: Gameweeks of settled data before the in-house model is trusted on its own.
@@ -141,7 +141,11 @@ def _market_expectation(element: Element) -> float | None:
 
 
 def _one_fixture(
-    element: Element, run: FixtureRun, prob: StartProbability, prior_weight: float
+    element: Element,
+    run: FixtureRun,
+    prob: StartProbability,
+    prior_weight: float,
+    xg_weight: float = XG_WEIGHT,
 ) -> float:
     """Expected points from one fixture, given the player's minutes outlook."""
     position = element.position
@@ -151,13 +155,13 @@ def _one_fixture(
 
     # --- attacking returns, scaled by expected minutes ----------------------
     goals_p90 = _per_90(
-        attacking_input(element.goals_scored, element.expected_goals),
+        attacking_input(element.goals_scored, element.expected_goals, xg_weight),
         element.minutes,
         prior=0.05,
         prior_weight=prior_weight,
     )
     assists_p90 = _per_90(
-        attacking_input(element.assists, element.expected_assists),
+        attacking_input(element.assists, element.expected_assists, xg_weight),
         element.minutes,
         prior=0.05,
         prior_weight=prior_weight,
@@ -201,6 +205,7 @@ def project(
     market: float | None = None,
     prior_weight: float = 270.0,
     weight: float = 1.0,
+    xg_weight: float = XG_WEIGHT,
 ) -> ExpectedPoints:
     """Project one player for one gameweek: every fixture, summed.
 
@@ -224,7 +229,7 @@ def project(
         "expected_minutes": round(prob.expected_minutes * len(runs), 1),
     }
 
-    xp = sum(_one_fixture(element, run, prob, prior_weight) for run in runs)
+    xp = sum(_one_fixture(element, run, prob, prior_weight, xg_weight) for run in runs)
     reason = prob.reason if len(runs) == 1 else f"{prob.reason}; {len(runs)} fixtures"
 
     # --- blend toward FPL's own projection when our sample is thin ---------
@@ -273,6 +278,7 @@ def project_squad(
     *,
     prior_weight: float = 270.0,
     gameweeks_played: int | None = None,
+    xg_weight: float = XG_WEIGHT,
 ) -> dict[tuple[int, int], ExpectedPoints]:
     """Project every player across every gameweek in ``events``.
 
@@ -305,6 +311,7 @@ def project_squad(
                 market=market.get(event),
                 prior_weight=prior_weight,
                 weight=weight,
+                xg_weight=xg_weight,
             )
     return projections
 
