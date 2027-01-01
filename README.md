@@ -19,14 +19,10 @@ wrong.
 
 Here, minutes are a **probability**, modelled in
 [`models/minutes.py`](src/fpl_agent/models/minutes.py) and multiplied through every
-term of the projection. That module also exposes an override hook, which is the
-designed seam for press-conference and community signal:
-
-```python
-minutes_model.add_override(427, 0.15, "Amorim confirmed he is rested for the cup")
-```
-
-Scrapers produce *minutes priors*. They never touch expected points directly.
+term of the projection. Press-conference and community signal enters only as a
+**verified team-news record** you write yourself (see [Team news](#team-news)):
+structured, sourced, dated, with an expiry and a confidence. News text is never
+turned into a number automatically.
 
 ## Install
 
@@ -51,6 +47,10 @@ fpl squad                 # your current picks, including bench order
 fpl plan --horizon 3      # recommended transfers, XI, captain, vice, bench order
 fpl plan --snapshot squad.json   # plan from a squad you confirmed yourself
 fpl plan --robust 20      # re-solve 20 times with noisy projections: how often do the moves recur?
+fpl plan --robust 20 --team-noise 0.15 --rotation 0.2 --price-change 0.1   # correlated scenarios
+fpl plan --news news.json # apply verified team-news records (see Team news)
+fpl plan --chips          # also plan with the chips you have left, against playing none
+fpl evaluate --start 3 --tune   # projections vs simple baselines, out of sample
 fpl backtest --start 1    # replay past gameweeks, score against baselines
 fpl predictions evaluate --event 11   # how the dated predictions scored
 fpl now                   # current time, UTC and local
@@ -140,7 +140,26 @@ extracted squads — quotas, clubs, formation, captain and vice, banned and lock
 players, continuity, transfer limits, free transfers, hits and the bank each
 week. A breach raises `SolverError` and no plan is returned.
 
-The **vice-captain** is the best projected starter other than the captain.
+**Chips** (`fpl plan --chips`): the chips still playable this half-season
+(one of each per half since 2025/26; GW1-19 and GW20-38) are offered to the
+program, at most one per gameweek and each once. A Wildcard makes a week's
+transfers unlimited and free and keeps banked transfers; a Free Hit buys a
+temporary squad from the held squad's selling value plus the bank, and the
+squad, bank and prices come back the week after; Bench Boost counts the bench;
+Triple Captain counts the captain three times. `validate_plan` replays all of
+that on its own. The chip plan is solved on a shortlist (the squad plus the 25
+best and 5 cheapest per position) and shown against the plan that plays no
+chip; the recommendation stays the no-chip plan. What a chip would be worth if
+kept past the horizon is not priced, so a small gain is labelled marginal.
+With no chips offered the program is exactly the old one.
+
+The **vice-captain and bench order** are chosen by simulating who plays
+(each player's chance of playing that gameweek, doubles counted): FPL's
+automatic substitutions in bench order, only into a legal formation, and the
+armband passing to the vice only if the captain plays no minutes. The plan
+prints the lineup's expected points with substitutions, how much comes from the
+bench, and the chance the captain misses. The XI and captain are still chosen
+on expected points alone.
 
 ### The squad state
 
@@ -166,9 +185,37 @@ Appearing (1 point), reaching 60 minutes (2 points and any clean sheet) and
 starting are separate probabilities, taken from the player's last six matches
 with the most recent weighted highest, and his own minutes when he starts and
 when he comes on. With fewer than three matches the season-average fallback is
-used and named. An injury flag scales his usual role for the coming gameweek
-only; later gameweeks assume he is back (except players marked unavailable),
-and the projection says so. News text never becomes a number automatically.
+used and named. An injury flag scales his usual role for the coming gameweek.
+After it, the doubt FPL published halves each week (ruled out now: 50%, 75%,
+88% available one, two, three weeks on); a player marked unavailable stays out.
+That is a conservative assumption, named in the projection, and a team-news
+record for the right gameweeks replaces it.
+
+### Team news
+
+`fpl plan --news news.json` reads verified records you write after reading a
+press conference or a club statement. Each covers named gameweeks:
+
+```json
+[{"element": 427, "events": [20, 21], "availability": 0.0, "confidence": 0.9,
+  "source_url": "https://www.example.com/press-conference",
+  "published_at": "2027-01-02T09:30:00+00:00",
+  "expires_at": "2027-01-09T18:30:00+00:00",
+  "note": "hamstring, out two games"}]
+```
+
+`availability` is the chance he is fit and picked at all (it replaces FPL's
+flag and keeps his usual role); `p_start` instead sets the chance he starts.
+`confidence` says how far to move from the model: 1 replaces it, 0.5 goes
+halfway; below 0.3 the record is refused. Records without an https source, a
+time zone, a later expiry or a single value are refused with the reason;
+expired ones are stale; ones published after now do not exist yet. Two records
+that disagree for the same player and gameweek are reported and the newer
+wins. The plan lists what it used and each changed projection names its
+source. Backtests take the same records with gameweek deadlines
+(`OptimiserStrategy(news=..., deadlines=...)`) and only see news published
+before each deadline. For a double gameweek where he misses one of two games,
+use availability 0.5. The deadline brief does not read the file yet.
 
 Doubles are projected per fixture and summed; a blank is zero. FPL's own
 `ep_next` is a whole-gameweek figure, so it is blended once per gameweek,
@@ -196,6 +243,21 @@ xG against ÷ league average, ×0.9 at home and ×1.1 away. Where either club ha
 no xG history the old strength-rating rate is used. The backtest builds the
 same rates from fixtures strictly before each round.
 
+### Evaluation
+
+`fpl evaluate` projects each gameweek from the data before it (the same
+point-in-time reconstruction as the backtest) and scores every forecast once
+played, by position and horizon, against two points baselines (the player's
+average per gameweek so far, and his last gameweek) and a minutes baseline
+(he does what he did in his last match). It prints mean absolute error, bias,
+start-chance Brier scores against the baseline, a calibration table, and
+what the optimiser's transfers actually gained by position over one and
+several gameweeks. `--tune` picks the xG weight per gameweek on earlier
+gameweeks only and reports its error against the default; the default is
+changed by a person, only if that holds across a season.
+`python examples/before_after.py` shows every change on a fixed synthetic
+season, no network needed.
+
 ### Robustness
 
 `fpl plan --robust N` re-solves the same problem N times with each player's
@@ -203,6 +265,12 @@ projections scaled by one random factor (±25%, shared across the horizon), and
 reports how often the coming week's moves and captain come back. A move that
 recurs in most solves is a real edge; one under half is a coin flip. Each
 perturbed solve is capped at 20 seconds and validated like any other plan.
+
+Optional correlated scenarios sit on top: `--team-noise` (one extra factor per
+club, so team-mates rise and fall together), `--rotation` (the chance a club
+rotates in a week; each of its players is then benched with his own chance of
+not starting) and `--price-change` (the share of prices that move 0.1 before
+the deadline, which tests affordability). All off by default.
 
 ### Freshness
 
@@ -345,13 +413,14 @@ These are real and worth knowing before you trust the tool with a −4:
 | Gap | Impact | Where |
 |---|---|---|
 | Backtest club, ownership, team strengths and fixture rounds are today's values | Replays are approximate; template is a hindsight benchmark | `backtest/history.py` |
-| Chips are not planned: an active Wildcard or Free Hit is handled, choosing when to play one is not | No chip advice | `agent/squad_state.py` |
+| Chip plans are solved on a shortlist and may hit the 60 s time limit; a chip's value beyond the horizon is not priced; one copy per chip per plan | Chip advice is a comparison, not the recommendation | `agent/planner.py` |
 | FPL may hide coming-week transfers and chips before the deadline | A public state can miss them; use a snapshot | `agent/squad_state.py` |
 | Selling prices for players with no purchase record are estimated | Affordability then an estimate (stated) | `agent/squad_state.py` |
-| No in-horizon price-change forecast | Minor budget drift | — |
-| Bench points are not in the objective; the vice is chosen after solving | Bench and vice are ordered, not optimised for autosub value | `optimiser/squad.py` |
-| Both games of a double use the same minutes outlook | Rotation between the two games is not modelled | `models/expected_points.py` |
-| Flags apply to the coming week only; later weeks assume a return | A long injury looks short beyond the coming week | `models/minutes.py` |
+| No in-horizon price-change forecast | Minor budget drift; `--price-change` tests it | `optimiser/robust.py` |
+| The XI is chosen on expected points; only vice and bench order price in absences, with independent draws per player | Team-mates' rotation is correlated in reality | `optimiser/lineup.py` |
+| Both games of a double use the same minutes outlook | Rotation between the two games is not modelled; use availability 0.5 for one game missed | `models/expected_points.py` |
+| Recovery after the coming week is a fixed halving of the doubt | A long injury still looks shorter than it is without a news record | `models/minutes.py` |
+| Team news is only what you write into the file; the deadline brief does not read it | No automatic news | `models/team_news.py` |
 | The 2-point "marginal" threshold is a floor, not calibrated | Use `fpl predictions evaluate` before trusting it | `agent/planner.py` |
 | Early-season rates are noisy | Mitigated by shrinkage, not solved | `models/expected_points.py` |
 

@@ -69,7 +69,7 @@ def defcon_chance(per_90: float, threshold: int) -> float:
 XG_WEIGHT = 0.7
 
 
-def attacking_input(actual: float, expected: float | None) -> float:
+def attacking_input(actual: float, expected: float | None, xg_weight: float = XG_WEIGHT) -> float:
     """The season total an attacking per-90 rate is built from.
 
     ``expected`` is ``None`` when the data has no xG (hand-built or
@@ -77,7 +77,7 @@ def attacking_input(actual: float, expected: float | None) -> float:
     """
     if expected is None:
         return float(actual)
-    return XG_WEIGHT * expected + (1.0 - XG_WEIGHT) * actual
+    return xg_weight * expected + (1.0 - xg_weight) * actual
 
 
 #: Gameweeks of settled data before the in-house model is trusted on its own.
@@ -141,7 +141,11 @@ def _market_expectation(element: Element) -> float | None:
 
 
 def _one_fixture(
-    element: Element, run: FixtureRun, prob: StartProbability, prior_weight: float
+    element: Element,
+    run: FixtureRun,
+    prob: StartProbability,
+    prior_weight: float,
+    xg_weight: float = XG_WEIGHT,
 ) -> float:
     """Expected points from one fixture, given the player's minutes outlook."""
     position = element.position
@@ -151,13 +155,13 @@ def _one_fixture(
 
     # --- attacking returns, scaled by expected minutes ----------------------
     goals_p90 = _per_90(
-        attacking_input(element.goals_scored, element.expected_goals),
+        attacking_input(element.goals_scored, element.expected_goals, xg_weight),
         element.minutes,
         prior=0.05,
         prior_weight=prior_weight,
     )
     assists_p90 = _per_90(
-        attacking_input(element.assists, element.expected_assists),
+        attacking_input(element.assists, element.expected_assists, xg_weight),
         element.minutes,
         prior=0.05,
         prior_weight=prior_weight,
@@ -197,9 +201,11 @@ def project(
     *,
     event: int,
     next_round: bool = True,
+    weeks_ahead: int | None = None,
     market: float | None = None,
     prior_weight: float = 270.0,
     weight: float = 1.0,
+    xg_weight: float = XG_WEIGHT,
 ) -> ExpectedPoints:
     """Project one player for one gameweek: every fixture, summed.
 
@@ -212,7 +218,9 @@ def project(
     if not runs:
         return ExpectedPoints(element.id, event, 0.0, 0.0, "blank gameweek", fixtures=0)
 
-    prob = minutes_model.probability(element, next_round=next_round)
+    prob = minutes_model.probability(
+        element, next_round=next_round, event=event, weeks_ahead=weeks_ahead
+    )
     if prob.p_appear <= 0.0:
         return ExpectedPoints(element.id, event, 0.0, 0.0, prob.reason, fixtures=len(runs))
     minutes_outlook = {
@@ -221,11 +229,18 @@ def project(
         "expected_minutes": round(prob.expected_minutes * len(runs), 1),
     }
 
-    xp = sum(_one_fixture(element, run, prob, prior_weight) for run in runs)
+    xp = sum(_one_fixture(element, run, prob, prior_weight, xg_weight) for run in runs)
     reason = prob.reason if len(runs) == 1 else f"{prob.reason}; {len(runs)} fixtures"
 
     # --- blend toward FPL's own projection when our sample is thin ---------
     if weight < 1.0 and market is not None:
+        if (element.id, event) in minutes_model.news and element.id not in minutes_model.overrides:
+            # FPL's figure knows nothing of the news record: scale it by how
+            # far the record moved the chance of playing.
+            before = minutes_model.probability(
+                element, next_round=next_round, weeks_ahead=weeks_ahead
+            ).p_appear
+            market = market * prob.p_appear / before if before > 0 else xp
         xp = weight * xp + (1.0 - weight) * market
         reason = f"{reason}; blended {(1 - weight):.0%} toward FPL's {market:.1f}"
 
@@ -270,13 +285,16 @@ def project_squad(
     *,
     prior_weight: float = 270.0,
     gameweeks_played: int | None = None,
+    xg_weight: float = XG_WEIGHT,
 ) -> dict[tuple[int, int], ExpectedPoints]:
     """Project every player across every gameweek in ``events``.
 
-    The first gameweek is the coming one: availability flags apply to it only.
-    Later gameweeks assume a flagged player is back to his usual minutes,
-    except one marked unavailable ('u', e.g. left the club). That is an
-    assumption, stated in each projection's reason.
+    The first gameweek is the coming one: availability flags apply to it as
+    published. In later gameweeks a flagged player recovers gradually (see
+    :func:`~fpl_agent.models.minutes.recovery_chance`), one marked
+    unavailable ('u', e.g. left the club) stays out, and a verified news
+    record for that gameweek replaces either. Each projection's reason says
+    which applied.
 
     ``gameweeks_played`` drives the blend toward FPL's own projection. It
     defaults to the minutes model's value, which is almost always what you want.
@@ -296,8 +314,21 @@ def project_squad(
                 minutes_model,
                 event=event,
                 next_round=event == first,
+                weeks_ahead=event - first,
                 market=market.get(event),
                 prior_weight=prior_weight,
                 weight=weight,
+                xg_weight=xg_weight,
             )
     return projections
+
+
+def play_chances(
+    projections: dict[tuple[int, int], ExpectedPoints],
+) -> dict[tuple[int, int], float]:
+    """Chance each player plays at all in each gameweek: either game of a
+    double counts (independent games), a blank is zero."""
+    return {
+        key: (1.0 - (1.0 - p.p_appear) ** p.fixtures) if p.fixtures else 0.0
+        for key, p in projections.items()
+    }

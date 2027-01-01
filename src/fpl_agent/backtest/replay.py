@@ -32,18 +32,16 @@ import logging
 from dataclasses import dataclass, field
 
 from fpl_agent.api.models import (
-    FORMATION_BOUNDS,
     HIT_COST,
     MAX_FREE_TRANSFERS,
-    Element,
     Fixture,
-    Position,
     Team,
 )
 from fpl_agent.backtest.history import DataProvenance, HistoryStore
 from fpl_agent.backtest.strategies import Decision, Strategy
 from fpl_agent.models.fixtures import build_fixture_runs
 from fpl_agent.models.team_xg import league_xg
+from fpl_agent.optimiser.lineup import apply_auto_subs, formation_is_legal
 from fpl_agent.pricing import selling_price
 
 log = logging.getLogger(__name__)
@@ -127,49 +125,10 @@ class _State:
     free_transfers: int = 0
 
 
-def _apply_auto_subs(
-    starting_xi: list[int],
-    bench: list[int],
-    by_id: dict[int, Element],
-    minutes: dict[int, int],
-) -> tuple[list[int], list[tuple[int, int]]]:
-    """Substitute non-playing starters, respecting formation legality.
-
-    FPL substitutes in bench order and only when the resulting formation is
-    still legal — which is exactly why bench *order* is worth getting right.
-    """
-    final = list(starting_xi)
-    subs: list[tuple[int, int]] = []
-    available = [p for p in bench if minutes.get(p, 0) > 0]
-
-    for starter in list(final):
-        if minutes.get(starter, 0) > 0:
-            continue
-        starter_position = by_id[starter].position
-
-        for candidate in list(available):
-            candidate_position = by_id[candidate].position
-            # A keeper can only be replaced by a keeper, and vice versa.
-            if (starter_position is Position.GKP) != (candidate_position is Position.GKP):
-                continue
-            trial = [p for p in final if p != starter] + [candidate]
-            if _formation_is_legal(trial, by_id):
-                final = trial
-                available.remove(candidate)
-                subs.append((starter, candidate))
-                break
-
-    return final, subs
-
-
-def _formation_is_legal(xi: list[int], by_id: dict[int, Element]) -> bool:
-    if len(xi) != 11:
-        return False
-    for position, (low, high) in FORMATION_BOUNDS.items():
-        count = sum(1 for p in xi if by_id[p].position is position)
-        if not low <= count <= high:
-            return False
-    return True
+# Shared with the lineup-risk pricing, so the replay scores by the same rule
+# the planner chooses bench order by.
+_apply_auto_subs = apply_auto_subs
+_formation_is_legal = formation_is_legal
 
 
 def replay(

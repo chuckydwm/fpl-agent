@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,13 +33,28 @@ from fpl_agent.api.endpoints import (
     get_entry_history,
     get_fixtures,
 )
-from fpl_agent.api.models import MAX_FREE_TRANSFERS, Bootstrap, Event
+from fpl_agent.api.models import HIT_COST, MAX_FREE_TRANSFERS, Bootstrap, Event
 from fpl_agent.backtest.history import fetch_history
-from fpl_agent.models.expected_points import ExpectedPoints, model_weight, project_squad
+from fpl_agent.models.expected_points import (
+    ExpectedPoints,
+    model_weight,
+    play_chances,
+    project_squad,
+)
 from fpl_agent.models.fixtures import build_fixture_runs
 from fpl_agent.models.minutes import MinutesModel
+from fpl_agent.models.team_news import NewsBook, load_records, read_news
 from fpl_agent.models.team_xg import league_xg
-from fpl_agent.optimiser.squad import OptimiserInput, TransferPlan, optimise
+from fpl_agent.optimiser.squad import (
+    BENCH_BOOST,
+    CHIPS,
+    FREE_HIT,
+    TRIPLE_CAPTAIN,
+    WILDCARD,
+    OptimiserInput,
+    TransferPlan,
+    optimise,
+)
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +123,7 @@ def compare_to_hold(
     projections: dict[tuple[int, int], ExpectedPoints] | None = None,
     estimated: frozenset[int] = frozenset(),
     flagged: frozenset[int] = frozenset(),
+    news: frozenset[int] = frozenset(),
 ) -> HoldComparison:
     """Undecayed expected points of each, after hits. Pure.
 
@@ -134,6 +151,8 @@ def compare_to_hold(
     uncertainties: list[str] = []
     if moved & flagged:
         uncertainties.append("a move involves a player flagged for the coming week")
+    if moved & news:
+        uncertainties.append("a move rests on a team-news record: check it still holds")
     if projections is not None:
         sparse = [
             pid
@@ -160,6 +179,138 @@ def compare_to_hold(
 
 _EMPTY = ExpectedPoints(0, 0, 0.0, 0.0, "")
 
+#: FPL's chips since 2025/26: one copy of each per half-season, unused ones
+#: lapse at the end of their half.
+HALVES: tuple[tuple[int, int], ...] = ((1, 19), (20, 38))
+#: Players per position kept for a chip solve, by horizon expected points,
+#: plus the cheapest few (bench fodder). A chip problem is several times
+#: harder than the plain one; this keeps it to seconds.
+CHIP_SHORTLIST = 25
+CHIP_SHORTLIST_CHEAP = 5
+
+
+def chip_windows(
+    played: dict[int, str],
+    first_event: int,
+    *,
+    coming_chip: str | None = None,
+    coming_event: int | None = None,
+) -> dict[str, tuple[int, int]]:
+    """Chips still playable from ``first_event``, each with its window. Pure.
+
+    ``played`` is gameweek -> chip name as the game reports it; a chip set for
+    the coming week (``coming_chip``) counts as played in ``coming_event``
+    (default ``first_event``; later when a Free Hit week is skipped by the
+    plan). Each chip gets the
+    window of the half ``first_event`` is in, or of the next half if this
+    half's copy is gone. shortcut: at most one copy of a chip per plan, so a
+    horizon across the half-way line cannot use both copies."""
+    used = dict(played)
+    if coming_chip:
+        used[first_event if coming_event is None else coming_event] = coming_chip
+    out: dict[str, tuple[int, int]] = {}
+    for chip in sorted(CHIPS):
+        for first, last in HALVES:
+            if last < first_event:
+                continue
+            if any(name == chip and first <= gw <= last for gw, name in used.items()):
+                continue
+            out[chip] = (max(first, first_event), last)
+            break
+    return out
+
+
+def shortlist(spec: OptimiserInput) -> OptimiserInput:
+    """The same problem over fewer players: the squad, anyone locked, and the
+    best and cheapest of each position. shortcut: a player outside the top
+    :data:`CHIP_SHORTLIST` of his position over the horizon is assumed not to
+    matter to a chip decision."""
+    total: dict[int, float] = {}
+    for (pid, _), value in spec.xp.items():
+        total[pid] = total.get(pid, 0.0) + value
+    keep = set(spec.current_squad) | set(spec.locked)
+    buyable = [e for e in spec.elements if e.id not in spec.banned]
+    for position in {e.position for e in buyable}:
+        group = [e for e in buyable if e.position is position]
+        best = sorted(group, key=lambda e: (total.get(e.id, 0.0), -e.id), reverse=True)
+        cheap = sorted(group, key=lambda e: (e.now_cost, -total.get(e.id, 0.0)))
+        keep.update(e.id for e in best[:CHIP_SHORTLIST])
+        keep.update(e.id for e in cheap[:CHIP_SHORTLIST_CHEAP])
+    return replace(spec, elements=[e for e in spec.elements if e.id in keep])
+
+
+@dataclass(frozen=True, slots=True)
+class ChipComparison:
+    """The best plan that may play chips against the best that may not."""
+
+    plan: TransferPlan
+    chip_points: float
+    no_chip_points: float
+    offered: dict[str, tuple[int, int]]
+
+    @property
+    def played(self) -> tuple[tuple[int, str], ...]:
+        return tuple((gw.event, gw.chip) for gw in self.plan.gameweeks if gw.chip)
+
+    @property
+    def gain(self) -> float:
+        return round(self.chip_points - self.no_chip_points, 2)
+
+    def describe(self) -> list[str]:
+        if not self.offered:
+            return ["Chips: none left to play in this horizon."]
+        names = ", ".join(f"{c} GW{a}-{b}" for c, (a, b) in sorted(self.offered.items()))
+        if not self.played:
+            return [f"Chips available ({names}): no chip beats playing none over the horizon."]
+        played = ", ".join(f"{_CHIP_LABEL.get(c, c)} GW{g}" for g, c in self.played)
+        verdict = (
+            "marginal: keep the chip unless the reasons are strong"
+            if self.gain < MARGINAL_GAIN
+            else "worth considering"
+        )
+        lines = [
+            f"Chips available ({names}). Best use in the horizon: {played}, "
+            f"{self.gain:+.1f} expected points against no chip after hits ({verdict}).",
+            "Not priced: what the chip would be worth if kept for a later gameweek.",
+        ]
+        if not self.plan.proven_optimal:
+            lines.append("The chip solve hit its time limit: a valid plan, not proven best.")
+        return lines
+
+
+_CHIP_LABEL = {
+    WILDCARD: "Wildcard",
+    FREE_HIT: "Free Hit",
+    BENCH_BOOST: "Bench Boost",
+    TRIPLE_CAPTAIN: "Triple Captain",
+}
+
+
+def compare_chips(
+    spec: OptimiserInput,
+    no_chip: TransferPlan,
+    played: dict[int, str],
+    *,
+    coming_chip: str | None = None,
+    coming_event: int | None = None,
+) -> ChipComparison:
+    """Solve the same problem with the chips still playable and compare it
+    with ``no_chip``, the plan for ``spec`` as given."""
+    offered = chip_windows(
+        played, min(spec.events), coming_chip=coming_chip, coming_event=coming_event
+    )
+    with_chips = optimise(replace(shortlist(spec), chips=offered)) if offered else no_chip
+    return ChipComparison(
+        plan=with_chips,
+        chip_points=_net(with_chips),
+        no_chip_points=_net(no_chip),
+        offered=offered,
+    )
+
+
+def _net(plan: TransferPlan) -> float:
+    return round(sum(gw.expected_points - HIT_COST * gw.hits for gw in plan.gameweeks), 2)
+
 
 @dataclass(frozen=True, slots=True)
 class PlanRun:
@@ -184,6 +335,10 @@ class PlanRun:
     versus_hold: HoldComparison | None = None
     #: The exact problem ``plan`` solved, kept for the robustness check.
     spec: OptimiserInput | None = None
+    #: Team-news records checked for this plan: accepted, refused, conflicts.
+    news: NewsBook = field(default_factory=NewsBook)
+    #: Chip plan against no chip, when chips were asked for.
+    chips: ChipComparison | None = None
 
     @property
     def free_transfers(self) -> int:
@@ -252,11 +407,25 @@ async def run_plan(
     max_transfers: int,
     decay: float,
     snapshot: Path | None = None,
+    news: Path | None = None,
+    now: datetime | None = None,
+    chips: bool = False,
 ) -> PlanRun | None:
     """The recommended plan for the next gameweek, or ``None`` if there is none.
 
+    ``news`` is an optional file of verified team-news records (see
+    :mod:`fpl_agent.models.team_news`), checked at ``now``. Without it the
+    plan uses the statistical minutes model alone.
+
+    ``chips`` also solves a plan that may play the chips still available and
+    reports it against the plan that plays none; the recommended plan stays
+    the no-chip one, since a chip's value beyond the horizon is not priced.
+
     Raises :class:`SquadStateError` when the squad state cannot be trusted
-    (an invalid snapshot, or public transfers that do not add up)."""
+    (an invalid snapshot, or public transfers that do not add up), and
+    :class:`~fpl_agent.models.team_news.NewsFileError` when the news file
+    cannot be read."""
+    raw_news = read_news(news)
     bootstrap = await get_bootstrap(client)
     next_event = bootstrap.next_event
     if next_event is None:
@@ -296,13 +465,25 @@ async def run_plan(
 
     league = league_xg(store.team_xg_rows(next_event.id, fixtures), fixtures)
     runs = build_fixture_runs(fixtures, bootstrap.team_by_id(), events=events, league=league)
+    book = (
+        load_records(
+            raw_news,
+            as_of=now or datetime.now(UTC),
+            known_elements=(e.id for e in bootstrap.elements),
+            events=events,
+        )
+        if raw_news
+        else NewsBook()
+    )
     minutes_model = MinutesModel(
-        gameweeks_played=len(settled), recent=dict(store.recent_appearances(next_event.id))
+        gameweeks_played=len(settled),
+        recent=dict(store.recent_appearances(next_event.id)),
+        news=dict(book.accepted),
     )
     projections = project_squad(bootstrap.elements, runs, minutes_model, events)
     xp = {key: value.xp for key, value in projections.items()}
     # Policy: never buy a player flagged for the coming week. One already
-    # owned may be kept and is projected as returning after that week.
+    # owned may be kept and is projected to recover gradually after that week.
     not_bought = frozenset(e.id for e in bootstrap.elements if not e.is_available)
 
     spec = OptimiserInput(
@@ -317,8 +498,15 @@ async def run_plan(
         max_transfers_per_event=max_transfers,
         sell_price_tenths=dict(state.selling_tenths) if state else {},
         unlimited_first_week=bool(state and state.unlimited_week and state.chip != "freehit"),
+        p_play=play_chances(projections),
     )
     plan = optimise(spec)
+    chip_comparison = None
+    if chips and state is not None:
+        played = await get_chip_events(client, entry_id)
+        chip_comparison = compare_chips(
+            spec, plan, played, coming_chip=state.chip, coming_event=next_event.id
+        )
     versus_hold = None
     if state is not None:
         # Same squad, projections, horizon and rules; transfers forbidden.
@@ -329,6 +517,7 @@ async def run_plan(
             projections=projections,
             estimated=state.estimated,
             flagged=not_bought,
+            news=frozenset(pid for pid, _ in book.accepted),
         )
     return PlanRun(
         plan=plan,
@@ -344,11 +533,19 @@ async def run_plan(
         not_bought=not_bought,
         versus_hold=versus_hold,
         spec=spec,
+        news=book,
+        chips=chip_comparison,
     )
 
 
 __all__ = [
+    "HALVES",
     "MARGINAL_GAIN",
+    "ChipComparison",
+    "chip_windows",
+    "compare_chips",
+    "play_chances",
+    "shortlist",
     "HoldComparison",
     "PlanRun",
     "SquadStateError",
