@@ -224,8 +224,12 @@ def _parse(row: Mapping[str, Any]) -> tuple[NewsRecord | None, str]:
         return None, "events must be distinct gameweeks between 1 and 38"
 
     url = row.get("source_url")
-    parsed = urlparse(url) if isinstance(url, str) else None
-    if parsed is None or parsed.scheme != "https" or not parsed.hostname:
+    try:
+        parsed = urlparse(url) if isinstance(url, str) else None
+        host = parsed.hostname if parsed is not None else None
+    except ValueError:  # e.g. an unbalanced "[" in the host
+        parsed, host = None, None
+    if parsed is None or parsed.scheme != "https" or not host:
         return None, "source_url must be an https link"
 
     published = _time(row.get("published_at"))

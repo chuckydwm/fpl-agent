@@ -77,6 +77,12 @@ class TestRollingForecasts:
         assert {f.horizon for f in rows} == {1, 2, 3}
         assert {f.target for f in rows} == {3, 4, 5}
 
+    def test_only_settled_gameweeks_are_scored(self, six_rounds, season, teams):
+        rows = rolling_forecasts(
+            six_rounds, season, teams, origins=[4], horizon=3, settled=[1, 2, 3, 4, 5]
+        )
+        assert {f.target for f in rows} == {4, 5}
+
     def test_forecasts_do_not_see_the_outcome(self, elements, six_rounds, season, teams):
         """Changing what happens in the target round changes nothing forecast."""
         changed = HistoryStore(

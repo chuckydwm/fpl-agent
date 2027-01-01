@@ -72,9 +72,14 @@ def rolling_forecasts(
     origins: Iterable[int],
     horizon: int = 1,
     xg_weight: float = XG_WEIGHT,
+    settled: Iterable[int] | None = None,
 ) -> list[Forecast]:
-    """Every scoreable forecast made from each origin, with its baselines."""
-    played = set(store.events)
+    """Every scoreable forecast made from each origin, with its baselines.
+
+    ``settled`` lists the gameweeks whose results are final; only those are
+    scored. Leave it out only when the store holds no gameweek in progress
+    (a partial week would be scored as if complete)."""
+    played = set(store.events) if settled is None else set(store.events) & set(settled)
     started_in: dict[tuple[int, int], bool] = {}
     for row in store.rows:
         key = (row.element, row.round)
@@ -219,15 +224,20 @@ class TransferValue:
 
 
 def transfer_value(
-    result: BacktestResult, store: HistoryStore, *, horizons: Sequence[int] = (1, 3)
+    result: BacktestResult,
+    store: HistoryStore,
+    *,
+    horizons: Sequence[int] = (1, 3),
+    settled: Iterable[int] | None = None,
 ) -> list[TransferValue]:
     """Realised value of the replay's transfers, by position and horizon.
 
     Each week's buys and sales are paired within position (FPL swaps like for
     like), highest price first. Gameweeks past the data are left out of a
     pair's window, so late transfers count over fewer weeks. Hits are not
-    subtracted here: the replay total already does."""
-    played = set(store.events)
+    subtracted here: the replay total already does. ``settled`` as in
+    :func:`rolling_forecasts`."""
+    played = set(store.events) if settled is None else set(store.events) & set(settled)
     gains: dict[tuple[str, int], list[float]] = defaultdict(list)
     previous: frozenset[int] | None = None
     template = store.template
@@ -288,13 +298,16 @@ def select_xg_weight(
     origins: Sequence[int],
     candidates: Sequence[float] = (0.5, 0.6, 0.7, 0.8, 0.9),
     min_train: int = 3,
+    settled: Iterable[int] | None = None,
 ) -> WeightSelection:
     """Rolling-origin selection of the xG weight, one gameweek ahead."""
     if XG_WEIGHT not in candidates:
         candidates = (*candidates, XG_WEIGHT)
     maes: dict[float, dict[int, float]] = {}
     for weight in candidates:
-        rows = rolling_forecasts(store, fixtures, teams, origins=origins, xg_weight=weight)
+        rows = rolling_forecasts(
+            store, fixtures, teams, origins=origins, xg_weight=weight, settled=settled
+        )
         per_origin: dict[int, list[float]] = defaultdict(list)
         for f in rows:
             per_origin[f.origin].append(abs(f.xp - f.points))

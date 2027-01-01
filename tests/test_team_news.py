@@ -64,6 +64,7 @@ class TestValidation:
         [
             ({"source_url": "http://example.com/x"}, "https"),
             ({"source_url": "not a url"}, "https"),
+            ({"source_url": "https://[example.com/news"}, "https"),
             ({"published_at": "2027-01-02T09:00:00"}, "time zone"),
             ({"expires_at": (NOW - timedelta(days=9)).isoformat()}, "after published_at"),
             ({"confidence": MIN_CONFIDENCE - 0.01}, "below"),

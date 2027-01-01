@@ -535,7 +535,10 @@ def evaluate(
             store = await fetch_history(client, pool)
         teams = bootstrap.team_by_id()
         origins = [e for e in settled if start <= e <= last]
-        forecasts = rolling_forecasts(store, fixtures, teams, origins=origins, horizon=horizon)
+        done = [e for e in settled if e <= last]
+        forecasts = rolling_forecasts(
+            store, fixtures, teams, origins=origins, horizon=horizon, settled=done
+        )
         table = Table(title="Out-of-sample projections vs baselines", header_style="bold")
         for column in (
             "Pos",
@@ -580,13 +583,14 @@ def evaluate(
             fixtures=fixtures,
             teams=teams,
         )
-        for tv in transfer_value(result, store, horizons=(1, horizon)):
+        for tv in transfer_value(result, store, horizons=(1, horizon), settled=done):
             console.print(
                 f"Transfers {tv.position} over {tv.horizon} GW: {tv.mean_gain:+.2f} pts each "
                 f"({tv.transfers})"
             )
         if tune:
-            for line in select_xg_weight(store, fixtures, teams, origins=origins).describe():
+            selection = select_xg_weight(store, fixtures, teams, origins=origins, settled=done)
+            for line in selection.describe():
                 console.print(line)
         console.print(f"[yellow]{store.provenance.describe()}[/yellow]")
 
