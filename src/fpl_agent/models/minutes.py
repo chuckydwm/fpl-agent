@@ -49,6 +49,11 @@ RECENCY = 0.75
 PRIOR_MATCHES = 2.0
 #: Fallback: share of starts that reach 60 minutes.
 SIXTY_GIVEN_START = 0.85
+#: Share of a flagged player's remaining doubt that clears each gameweek after
+#: the coming one, when no record says otherwise. A player ruled out now is
+#: taken as 50%, 75%, 88% available one, two, three weeks on. A judgment
+#: default, deliberately below the old "back to normal next week".
+RECOVERY_PER_WEEK = 0.5
 #: Fallback minutes for a start and for a cameo.
 START_MINUTES = 82.0
 CAMEO_MINUTES = 18.0
@@ -129,16 +134,26 @@ class MinutesModel:
     news: dict[tuple[int, int], NewsRecord] = field(default_factory=dict)
 
     def probability(
-        self, element: Element, *, next_round: bool = True, event: int | None = None
+        self,
+        element: Element,
+        *,
+        next_round: bool = True,
+        event: int | None = None,
+        weeks_ahead: int | None = None,
     ) -> StartProbability:
         """``next_round`` is True for the coming gameweek, the only one the
-        game's availability flags describe. For later gameweeks a flagged
-        player is assumed back to his usual minutes, unless marked
-        unavailable ('u'); the reason says so. A verified news record for
-        ``(element, event)`` then moves the result toward what it says."""
+        game's availability flags describe. ``weeks_ahead`` counts gameweeks
+        after it (1 = the week after); it defaults to 1 when ``next_round``
+        is False.
+
+        Later gameweeks: a player marked unavailable ('u') stays out. Any
+        other flagged player recovers gradually (:data:`RECOVERY_PER_WEEK`),
+        not all at once, and the reason says it is an assumption. A verified
+        news record for ``(element, event)`` replaces that assumption."""
         if element.id in self.overrides:
             return self._override(element)
-        base = self._flagged(element, next_round=next_round)
+        ahead = 0 if next_round else max(1, weeks_ahead or 1)
+        base = self._flagged(element, weeks_ahead=ahead)
         record = self.news.get((element.id, event)) if event is not None else None
         if record is None:
             return base
@@ -155,15 +170,20 @@ class MinutesModel:
             p_60=p_start * SIXTY_GIVEN_START,
         )
 
-    def _flagged(self, element: Element, *, next_round: bool) -> StartProbability:
+    def _flagged(self, element: Element, *, weeks_ahead: int) -> StartProbability:
         """The statistical outlook with the game's availability flags applied."""
-        if not next_round:
+        if weeks_ahead > 0:
             if element.status == "u":
                 return StartProbability(element.id, 0.0, 0.0, "unavailable")
             base = self._baseline(element)
-            if element.status != "a" or element.chance_of_playing_next_round not in (None, 100):
-                return base.scaled(1.0, f"{base.reason}; assumed back after the coming gameweek")
-            return base
+            chance = recovery_chance(element, weeks_ahead)
+            if chance is None:
+                return base
+            return base.scaled(
+                chance,
+                f"{base.reason}; flagged now, assumed {chance:.0%} available "
+                f"{weeks_ahead} week(s) after the coming one (no gameweek-specific news)",
+            )
 
         # Hard availability signals from the API come first.
         if element.status in {"i", "s", "u"}:
@@ -214,6 +234,23 @@ class MinutesModel:
 
     def add_override(self, element_id: int, p_start: float, reason: str) -> None:
         self.overrides[element_id] = (_clamp(p_start), reason)
+
+
+def recovery_chance(element: Element, weeks_ahead: int) -> float | None:
+    """Assumed availability ``weeks_ahead`` gameweeks after the coming one.
+
+    ``None`` for a player with no flag. Otherwise the doubt FPL gives for the
+    coming week (all of it when injured or suspended with no percentage)
+    shrinks by :data:`RECOVERY_PER_WEEK` each week. Conservative on purpose:
+    the game publishes no return date, so a long injury still looks shorter
+    than it is; a news record with the right gameweeks is the fix."""
+    chance = element.chance_of_playing_next_round
+    if element.status == "a" and chance in (None, 100):
+        return None
+    if chance is None:
+        chance = 0 if element.status in {"i", "s", "u"} else 50
+    doubt = 1.0 - chance / 100.0
+    return _clamp(1.0 - doubt * (1.0 - RECOVERY_PER_WEEK) ** weeks_ahead)
 
 
 def _apply_news(

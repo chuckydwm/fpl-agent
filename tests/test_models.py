@@ -248,7 +248,7 @@ class TestEveryFixture:
         injured = _element(minutes=450, status="i")
         assert model.probability(injured).p_start == 0.0
         later = model.probability(injured, next_round=False)
-        assert later.p_start > 0.9 and "assumed back" in later.reason
+        assert 0.0 < later.p_start < 0.9 and "assumed 50% available" in later.reason
         gone = _element(minutes=450, status="u")
         assert model.probability(gone, next_round=False).p_start == 0.0
 

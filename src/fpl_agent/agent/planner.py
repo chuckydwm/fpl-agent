@@ -330,7 +330,7 @@ async def run_plan(
     projections = project_squad(bootstrap.elements, runs, minutes_model, events)
     xp = {key: value.xp for key, value in projections.items()}
     # Policy: never buy a player flagged for the coming week. One already
-    # owned may be kept and is projected as returning after that week.
+    # owned may be kept and is projected to recover gradually after that week.
     not_bought = frozenset(e.id for e in bootstrap.elements if not e.is_available)
 
     spec = OptimiserInput(

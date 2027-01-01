@@ -197,6 +197,7 @@ def project(
     *,
     event: int,
     next_round: bool = True,
+    weeks_ahead: int | None = None,
     market: float | None = None,
     prior_weight: float = 270.0,
     weight: float = 1.0,
@@ -212,7 +213,9 @@ def project(
     if not runs:
         return ExpectedPoints(element.id, event, 0.0, 0.0, "blank gameweek", fixtures=0)
 
-    prob = minutes_model.probability(element, next_round=next_round, event=event)
+    prob = minutes_model.probability(
+        element, next_round=next_round, event=event, weeks_ahead=weeks_ahead
+    )
     if prob.p_appear <= 0.0:
         return ExpectedPoints(element.id, event, 0.0, 0.0, prob.reason, fixtures=len(runs))
     minutes_outlook = {
@@ -273,10 +276,12 @@ def project_squad(
 ) -> dict[tuple[int, int], ExpectedPoints]:
     """Project every player across every gameweek in ``events``.
 
-    The first gameweek is the coming one: availability flags apply to it only.
-    Later gameweeks assume a flagged player is back to his usual minutes,
-    except one marked unavailable ('u', e.g. left the club). That is an
-    assumption, stated in each projection's reason.
+    The first gameweek is the coming one: availability flags apply to it as
+    published. In later gameweeks a flagged player recovers gradually (see
+    :func:`~fpl_agent.models.minutes.recovery_chance`), one marked
+    unavailable ('u', e.g. left the club) stays out, and a verified news
+    record for that gameweek replaces either. Each projection's reason says
+    which applied.
 
     ``gameweeks_played`` drives the blend toward FPL's own projection. It
     defaults to the minutes model's value, which is almost always what you want.
@@ -296,6 +301,7 @@ def project_squad(
                 minutes_model,
                 event=event,
                 next_round=event == first,
+                weeks_ahead=event - first,
                 market=market.get(event),
                 prior_weight=prior_weight,
                 weight=weight,

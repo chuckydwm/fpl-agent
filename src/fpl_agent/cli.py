@@ -290,7 +290,8 @@ def plan(
                 )
         console.print(
             f"[dim]Not buying {len(result.not_bought)} flagged player(s) (policy); "
-            "owned flagged players are projected as back after the coming week.[/dim]"
+            "owned flagged players are projected to recover gradually after the coming week "
+            "unless a news record gives their gameweeks.[/dim]"
         )
         console.print(
             f"[dim]Solver: {result.plan.status}, {result.plan.quality} · "
