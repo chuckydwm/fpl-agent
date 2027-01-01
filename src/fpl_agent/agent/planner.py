@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ from fpl_agent.backtest.history import fetch_history
 from fpl_agent.models.expected_points import ExpectedPoints, model_weight, project_squad
 from fpl_agent.models.fixtures import build_fixture_runs
 from fpl_agent.models.minutes import MinutesModel
+from fpl_agent.models.team_news import NewsBook, load_records, read_news
 from fpl_agent.models.team_xg import league_xg
 from fpl_agent.optimiser.squad import OptimiserInput, TransferPlan, optimise
 
@@ -107,6 +109,7 @@ def compare_to_hold(
     projections: dict[tuple[int, int], ExpectedPoints] | None = None,
     estimated: frozenset[int] = frozenset(),
     flagged: frozenset[int] = frozenset(),
+    news: frozenset[int] = frozenset(),
 ) -> HoldComparison:
     """Undecayed expected points of each, after hits. Pure.
 
@@ -134,6 +137,8 @@ def compare_to_hold(
     uncertainties: list[str] = []
     if moved & flagged:
         uncertainties.append("a move involves a player flagged for the coming week")
+    if moved & news:
+        uncertainties.append("a move rests on a team-news record: check it still holds")
     if projections is not None:
         sparse = [
             pid
@@ -184,6 +189,8 @@ class PlanRun:
     versus_hold: HoldComparison | None = None
     #: The exact problem ``plan`` solved, kept for the robustness check.
     spec: OptimiserInput | None = None
+    #: Team-news records checked for this plan: accepted, refused, conflicts.
+    news: NewsBook = field(default_factory=NewsBook)
 
     @property
     def free_transfers(self) -> int:
@@ -252,11 +259,20 @@ async def run_plan(
     max_transfers: int,
     decay: float,
     snapshot: Path | None = None,
+    news: Path | None = None,
+    now: datetime | None = None,
 ) -> PlanRun | None:
     """The recommended plan for the next gameweek, or ``None`` if there is none.
 
+    ``news`` is an optional file of verified team-news records (see
+    :mod:`fpl_agent.models.team_news`), checked at ``now``. Without it the
+    plan uses the statistical minutes model alone.
+
     Raises :class:`SquadStateError` when the squad state cannot be trusted
-    (an invalid snapshot, or public transfers that do not add up)."""
+    (an invalid snapshot, or public transfers that do not add up), and
+    :class:`~fpl_agent.models.team_news.NewsFileError` when the news file
+    cannot be read."""
+    raw_news = read_news(news)
     bootstrap = await get_bootstrap(client)
     next_event = bootstrap.next_event
     if next_event is None:
@@ -296,8 +312,20 @@ async def run_plan(
 
     league = league_xg(store.team_xg_rows(next_event.id, fixtures), fixtures)
     runs = build_fixture_runs(fixtures, bootstrap.team_by_id(), events=events, league=league)
+    book = (
+        load_records(
+            raw_news,
+            as_of=now or datetime.now(UTC),
+            known_elements=(e.id for e in bootstrap.elements),
+            events=events,
+        )
+        if raw_news
+        else NewsBook()
+    )
     minutes_model = MinutesModel(
-        gameweeks_played=len(settled), recent=dict(store.recent_appearances(next_event.id))
+        gameweeks_played=len(settled),
+        recent=dict(store.recent_appearances(next_event.id)),
+        news=dict(book.accepted),
     )
     projections = project_squad(bootstrap.elements, runs, minutes_model, events)
     xp = {key: value.xp for key, value in projections.items()}
@@ -329,6 +357,7 @@ async def run_plan(
             projections=projections,
             estimated=state.estimated,
             flagged=not_bought,
+            news=frozenset(pid for pid, _ in book.accepted),
         )
     return PlanRun(
         plan=plan,
@@ -344,6 +373,7 @@ async def run_plan(
         not_bought=not_bought,
         versus_hold=versus_hold,
         spec=spec,
+        news=book,
     )
 
 

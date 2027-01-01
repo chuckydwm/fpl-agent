@@ -212,7 +212,7 @@ def project(
     if not runs:
         return ExpectedPoints(element.id, event, 0.0, 0.0, "blank gameweek", fixtures=0)
 
-    prob = minutes_model.probability(element, next_round=next_round)
+    prob = minutes_model.probability(element, next_round=next_round, event=event)
     if prob.p_appear <= 0.0:
         return ExpectedPoints(element.id, event, 0.0, 0.0, prob.reason, fixtures=len(runs))
     minutes_outlook = {

@@ -38,6 +38,7 @@ from fpl_agent.backtest.strategies import (
     TemplateStrategy,
 )
 from fpl_agent.config import Settings
+from fpl_agent.models.team_news import NewsFileError
 from fpl_agent.ops import common
 from fpl_agent.ops.common import load_dotenv
 from fpl_agent.optimiser.robust import robustness
@@ -215,6 +216,11 @@ def plan(
         min=0,
         help="Re-solve N times with noisy projections and report how often the moves recur.",
     ),
+    news: str | None = typer.Option(
+        None,
+        "--news",
+        help="A JSON file of verified team-news records (see models/team_news.py).",
+    ),
 ) -> None:
     """Recommend transfers, starting XI, captain and bench order."""
 
@@ -233,9 +239,13 @@ def plan(
                     max_transfers=max_transfers,
                     decay=settings.decay,
                     snapshot=Path(snapshot) if snapshot else None,
+                    news=Path(news) if news else None,
                 )
             except SquadStateError as exc:
                 console.print(f"[bold red]Cannot establish your squad:[/bold red] {exc}")
+                raise typer.Exit(1) from None
+            except NewsFileError as exc:
+                console.print(f"[bold red]Team news file:[/bold red] {exc}")
                 raise typer.Exit(1) from None
         if result is None:
             console.print("[yellow]No upcoming gameweek to plan for.[/yellow]")
@@ -268,6 +278,15 @@ def plan(
                 console.print(
                     "[yellow]Affordability is an estimate: some selling prices are not known. "
                     "Check them on the transfer screen or add a squad snapshot.[/yellow]"
+                )
+        for line in result.news.describe(names):
+            console.print(f"[yellow]{line}[/yellow]")
+        for pid, ev in sorted(result.news.accepted):
+            projection = result.projections.get((pid, ev))
+            if projection is not None:
+                console.print(
+                    f"[dim]  {names.get(pid, pid)} GW{ev}: {projection.xp:.1f} xP, "
+                    f"{projection.reason}[/dim]"
                 )
         console.print(
             f"[dim]Not buying {len(result.not_bought)} flagged player(s) (policy); "

@@ -9,13 +9,16 @@ How far that pool really reflects the past is recorded in
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Protocol
+from datetime import datetime
+from typing import Any, Protocol
 
 from fpl_agent.api.models import SQUAD_SIZE, Element, Position
 from fpl_agent.models.expected_points import project_squad
 from fpl_agent.models.fixtures import FixtureRun
 from fpl_agent.models.minutes import Appearance, MinutesModel
+from fpl_agent.models.team_news import load_records
 from fpl_agent.optimiser.squad import GameweekPlan, OptimiserInput, optimise
 
 
@@ -117,13 +120,21 @@ def _legal_xi(squad: list[int], by_id: dict[int, Element], score: dict[int, floa
 
 @dataclass
 class OptimiserStrategy:
-    """The system under test: project, then solve the integer program."""
+    """The system under test: project, then solve the integer program.
+
+    ``news`` is a list of raw team-news records and ``deadlines`` the deadline
+    of each gameweek. A record counts for a gameweek's decision only if it was
+    published before that deadline and had not expired, so a replay sees the
+    news exactly as it stood. A gameweek with no known deadline uses no news.
+    """
 
     name: str = "optimiser"
     horizon: int = 1
     max_transfers: int = 2
     decay: float = 0.85
     uses_present_data: tuple[str, ...] = ()
+    news: Sequence[Mapping[str, Any]] = ()
+    deadlines: Mapping[int, datetime] = field(default_factory=dict)
 
     def decide(
         self,
@@ -140,6 +151,12 @@ class OptimiserStrategy:
     ) -> Decision:
         events = [event + offset for offset in range(self.horizon)]
         minutes_model = MinutesModel(gameweeks_played=gameweeks_played, recent=dict(recent or {}))
+        as_of = self.deadlines.get(event)
+        if self.news and as_of is not None:
+            book = load_records(
+                self.news, as_of=as_of, known_elements=(e.id for e in pool), events=events
+            )
+            minutes_model.news = dict(book.accepted)
         projections = project_squad(pool, runs, minutes_model, events)
         xp = {key: value.xp for key, value in projections.items()}
 
