@@ -327,6 +327,16 @@ class TestPlannerChips:
         assert w[BENCH_BOOST] == (17, 19) and w[FREE_HIT] == (17, 19)
         assert w[WILDCARD] == (20, 38) and w[TRIPLE_CAPTAIN] == (20, 38)
 
+    def test_an_active_free_hit_counts_in_its_own_week(self) -> None:
+        from fpl_agent.agent.planner import chip_windows
+
+        # GW19 Free Hit is skipped by the plan, which starts at GW20: the
+        # second-half Free Hit must still be offered.
+        w = chip_windows({}, 20, coming_chip="freehit", coming_event=19)
+        assert w[FREE_HIT] == (20, 38)
+        # Before the fix it was booked to GW20 and the second-half copy lost.
+        assert FREE_HIT not in chip_windows({}, 20, coming_chip="freehit")
+
     def test_a_chip_set_for_the_coming_week_counts_as_played(self) -> None:
         from fpl_agent.agent.planner import chip_windows
 

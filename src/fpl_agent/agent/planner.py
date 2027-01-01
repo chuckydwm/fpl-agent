@@ -190,18 +190,24 @@ CHIP_SHORTLIST_CHEAP = 5
 
 
 def chip_windows(
-    played: dict[int, str], first_event: int, *, coming_chip: str | None = None
+    played: dict[int, str],
+    first_event: int,
+    *,
+    coming_chip: str | None = None,
+    coming_event: int | None = None,
 ) -> dict[str, tuple[int, int]]:
     """Chips still playable from ``first_event``, each with its window. Pure.
 
     ``played`` is gameweek -> chip name as the game reports it; a chip set for
-    the coming week (``coming_chip``) counts as played. Each chip gets the
+    the coming week (``coming_chip``) counts as played in ``coming_event``
+    (default ``first_event``; later when a Free Hit week is skipped by the
+    plan). Each chip gets the
     window of the half ``first_event`` is in, or of the next half if this
     half's copy is gone. shortcut: at most one copy of a chip per plan, so a
     horizon across the half-way line cannot use both copies."""
     used = dict(played)
     if coming_chip:
-        used[first_event] = coming_chip
+        used[first_event if coming_event is None else coming_event] = coming_chip
     out: dict[str, tuple[int, int]] = {}
     for chip in sorted(CHIPS):
         for first, last in HALVES:
@@ -286,10 +292,13 @@ def compare_chips(
     played: dict[int, str],
     *,
     coming_chip: str | None = None,
+    coming_event: int | None = None,
 ) -> ChipComparison:
     """Solve the same problem with the chips still playable and compare it
     with ``no_chip``, the plan for ``spec`` as given."""
-    offered = chip_windows(played, min(spec.events), coming_chip=coming_chip)
+    offered = chip_windows(
+        played, min(spec.events), coming_chip=coming_chip, coming_event=coming_event
+    )
     with_chips = optimise(replace(shortlist(spec), chips=offered)) if offered else no_chip
     return ChipComparison(
         plan=with_chips,
@@ -495,7 +504,9 @@ async def run_plan(
     chip_comparison = None
     if chips and state is not None:
         played = await get_chip_events(client, entry_id)
-        chip_comparison = compare_chips(spec, plan, played, coming_chip=state.chip)
+        chip_comparison = compare_chips(
+            spec, plan, played, coming_chip=state.chip, coming_event=next_event.id
+        )
     versus_hold = None
     if state is not None:
         # Same squad, projections, horizon and rules; transfers forbidden.
