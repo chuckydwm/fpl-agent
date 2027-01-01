@@ -88,6 +88,22 @@ class TestRollingForecasts:
         assert [f.xp for f in a] == [f.xp for f in b]
         assert [f.points for f in a] != [f.points for f in b]
 
+    def test_a_double_is_forecast_as_starting_at_least_once(self, six_rounds, season, teams):
+        extra = Fixture(
+            id=999,
+            event=4,
+            team_h=1,
+            team_a=3,
+            kickoff_time=datetime(2026, 9, 18, tzinfo=UTC),
+        )
+        single = rolling_forecasts(six_rounds, season, teams, origins=[4])
+        double = rolling_forecasts(six_rounds, [*season, extra], teams, origins=[4])
+        team_one = {e.id for e in six_rounds.template.values() if e.team == 1}
+        one = {f.element: f.p_start for f in single if f.element in team_one}
+        two = {f.element: f.p_start for f in double if f.element in team_one}
+        for pid, p in one.items():
+            assert two[pid] == pytest.approx(1 - (1 - p) ** 2)
+
     def test_baselines_use_only_earlier_rounds(self, elements, six_rounds, season, teams):
         rows = rolling_forecasts(six_rounds, season, teams, origins=[4])
         f = next(r for r in rows if r.element == elements[0].id)
@@ -221,6 +237,22 @@ class TestCorrelatedScenarios:
         pid = elements[0].id
         new = next(e.now_cost for e in out.elements if e.id == pid)
         assert out.sell_price_tenths[pid] <= new
+
+    def test_scenarios_reach_every_solve(self, spec, monkeypatch):
+        from fpl_agent.optimiser import robust
+
+        calls = []
+        real = robust.correlate
+
+        def spy(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(robust, "correlate", spy)
+        robustness(spec, samples=2, seed=5, scenarios=Scenarios(rotation=0.5))
+        assert len(calls) == 2
+        robustness(spec, samples=2, seed=5)
+        assert len(calls) == 2
 
     def test_no_scenarios_leaves_the_check_as_it_was(self, spec):
         a = robustness(spec, samples=2, noise=0.3, seed=5)

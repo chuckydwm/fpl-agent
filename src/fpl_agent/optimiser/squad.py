@@ -306,12 +306,23 @@ def optimise(spec: OptimiserInput) -> TransferPlan:
                 prob += squad[pid][g] - playing[pid][g] <= fh, f"play_down_{pid}_{g}"
                 if pid in spec.banned:
                     prob += playing[pid][g] <= squad[pid][g], f"play_banned_{pid}_{g}"
-            selling_value = pulp.lpSum(by_id[p].now_cost * squad[p][g] for p in ids) - pulp.lpSum(
-                kept_by_fpl[p] * original[p][g] for p in held if kept_by_fpl[p]
-            )
+            for pid in spec.locked:
+                prob += playing[pid][g] == 1, f"play_locked_{pid}_{g}"
+            # Temporary buys at today's price, paid for by the bank and by
+            # temporary sales at selling price. A holding kept in the Free Hit
+            # squad costs nothing: dropping an original holding gives up the
+            # profit FPL keeps (kept_by_fpl), so only those drops are charged.
+            dropped = {
+                p: pulp.LpVariable(f"fhdrop_{p}_{g}", lowBound=0, upBound=1)
+                for p in held
+                if kept_by_fpl[p]
+            }
+            for p, var in dropped.items():
+                prob += var >= original[p][g] - playing[p][g], f"fh_drop_{p}_{g}"
             prob += (
-                pulp.lpSum(by_id[p].now_cost * playing[p][g] for p in ids)
-                <= bank[g] + selling_value + _BIG_BUDGET * (1 - fh),
+                pulp.lpSum(by_id[p].now_cost * (playing[p][g] - squad[p][g]) for p in ids)
+                + pulp.lpSum(kept_by_fpl[p] * var for p, var in dropped.items())
+                <= bank[g] + _BIG_BUDGET * (1 - fh),
                 f"fh_budget_{g}",
             )
         # Aggregate forms of the chip links: implied by the per-player ones,
@@ -680,11 +691,11 @@ def validate_plan(spec: OptimiserInput, plan: TransferPlan) -> list[str]:
             )
 
         if gw.chip == FREE_HIT:
-            # Temporary: affordable from the held squad's value, then dropped.
-            value = bank + sum(sale_value[p] for p in owned)
-            cost = sum(by_id[p].now_cost for p in gw.squad)
-            if cost > value:
-                problems.append(f"GW{g}: Free Hit squad costs {cost}, value is {value} tenths")
+            # Temporary: buys paid by the bank and by sales at selling price,
+            # holdings kept in the squad cost nothing; then all of it reverts.
+            cost = sum(by_id[p].now_cost for p in bought) - sum(sale_value[p] for p in sold)
+            if cost > bank:
+                problems.append(f"GW{g}: Free Hit moves cost {cost}, bank is {bank} tenths")
             if gw.bank_tenths != bank:
                 problems.append(f"GW{g}: plan says bank {gw.bank_tenths}, the rules give {bank}")
             continue

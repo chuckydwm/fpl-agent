@@ -214,7 +214,38 @@ class TestValidator:
         spec = _spec(elements, held, xp, chips={FREE_HIT: (1, 38)})
         plan = optimise(spec)
         poorer = replace(spec, bank_tenths=spec.bank_tenths - 400)
-        assert any("Free Hit squad costs" in p for p in validate_plan(poorer, plan))
+        assert any("Free Hit moves cost" in p for p in validate_plan(poorer, plan))
+
+    def test_free_hit_keeps_locked_players(self, elements, held) -> None:
+        xp = _flat_xp(elements)
+        for e in elements:
+            if e.id not in held:
+                xp[(e.id, 1)] += 5.0
+        locked = min(held, key=lambda p: xp[(p, 1)])
+        spec = _spec(elements, held, xp, chips={FREE_HIT: (1, 38)}, locked={locked})
+        plan = optimise(spec)
+        assert plan.first.chip == FREE_HIT and locked in plan.first.squad
+        assert validate_plan(spec, plan) == []
+
+    def test_free_hit_budget_keeps_holdings_at_no_cost(self, elements, held) -> None:
+        """Selling prices below today's price must not make keeping a player
+        unaffordable: only temporary buys and sales move money."""
+        by_id = {e.id: e for e in elements}
+        xp = _flat_xp(elements)
+        cheap_swap = sorted((e for e in elements if e.id not in held), key=lambda e: e.now_cost)[:3]
+        for e in cheap_swap:
+            xp[(e.id, 1)] += 20.0
+        spec = _spec(
+            elements,
+            held,
+            xp,
+            bank_tenths=0,
+            chips={FREE_HIT: (1, 38)},
+            sell_price_tenths={p: by_id[p].now_cost - 5 for p in held},
+        )
+        plan = optimise(spec)
+        assert plan.first.chip == FREE_HIT
+        assert validate_plan(spec, plan) == []
 
 
 def _squad(elements: list[Element], held: set[int]) -> dict[int, Element]:

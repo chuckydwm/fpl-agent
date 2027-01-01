@@ -112,7 +112,11 @@ def rolling_forecasts(
                         origin=origin,
                         target=target,
                         xp=projection.xp,
-                        p_start=projection.p_start,
+                        # Gameweek-level, like the outcome: started at
+                        # least once, independent games in a double.
+                        p_start=(1.0 - (1.0 - projection.p_start) ** projection.fixtures)
+                        if projection.fixtures
+                        else 0.0,
                         expected_minutes=projection.expected_minutes,
                         baseline_average=sum(history) / len(history),
                         baseline_last=float(store.actual_points(element.id, last_event)),
