@@ -249,7 +249,7 @@ def transfer_value(
                 ins = [p for p in bought if template[p].position is position]
                 outs = [p for p in sold if template[p].position is position]
                 for in_id, out_id in zip(ins, outs, strict=False):
-                    for h in horizons:
+                    for h in sorted(set(horizons)):
                         window = [e for e in range(gw.event, gw.event + h) if e in played]
                         gain = sum(
                             store.actual_points(in_id, e) - store.actual_points(out_id, e)

@@ -10,7 +10,7 @@ import pytest
 
 from fpl_agent.api.models import Element
 from fpl_agent.backtest.strategies import OptimiserStrategy
-from fpl_agent.models.expected_points import project_squad
+from fpl_agent.models.expected_points import project, project_squad
 from fpl_agent.models.fixtures import build_fixture_runs
 from fpl_agent.models.minutes import Appearance, MinutesModel
 from fpl_agent.models.team_news import (
@@ -203,6 +203,20 @@ class TestEffectOnMinutes:
         b = project_squad(elements, runs, without, [1, 2])
         assert a[(target.id, 1)].xp == 0.0 < b[(target.id, 1)].xp
         assert a[(target.id, 2)].xp == b[(target.id, 2)].xp
+
+    def test_news_also_moves_the_market_blend(
+        self, elements: list[Element], fixtures, teams
+    ) -> None:
+        # Before GW1 the projection is all FPL's figure (weight 0); a record
+        # that the player is out must still bring it down.
+        target = elements[20]
+        runs = build_fixture_runs(fixtures, teams, events=[1])[(target.team, 1)]
+        rows = [record(element=target.id, events=[1], confidence=0.9)]
+        kwargs: dict[str, Any] = dict(event=1, market=5.0, weight=0.0)
+        out = project(target, runs, MinutesModel(0, news=dict(book(*rows).accepted)), **kwargs)
+        plain = project(target, runs, MinutesModel(0), **kwargs)
+        assert plain.xp == pytest.approx(5.0)
+        assert out.xp == pytest.approx(0.5)
 
 
 class TestBacktestPointInTime:

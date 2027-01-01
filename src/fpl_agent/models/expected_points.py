@@ -234,6 +234,13 @@ def project(
 
     # --- blend toward FPL's own projection when our sample is thin ---------
     if weight < 1.0 and market is not None:
+        if (element.id, event) in minutes_model.news and element.id not in minutes_model.overrides:
+            # FPL's figure knows nothing of the news record: scale it by how
+            # far the record moved the chance of playing.
+            before = minutes_model.probability(
+                element, next_round=next_round, weeks_ahead=weeks_ahead
+            ).p_appear
+            market = market * prob.p_appear / before if before > 0 else xp
         xp = weight * xp + (1.0 - weight) * market
         reason = f"{reason}; blended {(1 - weight):.0%} toward FPL's {market:.1f}"
 

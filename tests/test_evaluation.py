@@ -193,6 +193,9 @@ class TestTransferValue:
         assert two.mean_gain == expected_one + (
             six_rounds.actual_points(b, 4) - six_rounds.actual_points(a, 4)
         )
+        # `fpl evaluate --horizon 1` asks for (1, 1): still one transfer.
+        same = transfer_value(result, six_rounds, horizons=(1, 1))
+        assert [v.transfers for v in same] == [1]
 
 
 class TestWeightSelection:
