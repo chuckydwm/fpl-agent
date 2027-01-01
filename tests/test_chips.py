@@ -335,3 +335,19 @@ class TestPlannerChips:
         none = ChipComparison(plan, 100.0, 100.0, {BENCH_BOOST: (1, 19)})
         assert "no chip beats" in none.describe()[0]
         assert "none left" in ChipComparison(plan, 1.0, 1.0, {}).describe()[0]
+
+    def test_compare_chips_offers_only_what_is_left(self, elements, held) -> None:
+        from fpl_agent.agent.planner import compare_chips
+
+        xp = _flat_xp(elements)
+        star = max(held, key=lambda p: xp[(p, 1)])
+        xp[(star, 2)] = 30.0
+        spec = _spec(elements, held, xp)
+        plain = optimise(spec)
+        used_tc = compare_chips(spec, plain, {5: TRIPLE_CAPTAIN})
+        # This half's copy is gone; the next half's is outside the horizon.
+        assert used_tc.offered[TRIPLE_CAPTAIN] == (20, 38)
+        assert TRIPLE_CAPTAIN not in {chip for _, chip in used_tc.played}
+        fresh = compare_chips(spec, plain, {})
+        assert (2, TRIPLE_CAPTAIN) in fresh.played and fresh.gain > 20
+        assert "Triple Captain GW2" in fresh.describe()[0]

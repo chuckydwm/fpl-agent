@@ -262,11 +262,14 @@ class ChipComparison:
             if self.gain < MARGINAL_GAIN
             else "worth considering"
         )
-        return [
+        lines = [
             f"Chips available ({names}). Best use in the horizon: {played}, "
             f"{self.gain:+.1f} expected points against no chip after hits ({verdict}).",
             "Not priced: what the chip would be worth if kept for a later gameweek.",
         ]
+        if not self.plan.proven_optimal:
+            lines.append("The chip solve hit its time limit: a valid plan, not proven best.")
+        return lines
 
 
 _CHIP_LABEL = {
@@ -275,6 +278,25 @@ _CHIP_LABEL = {
     BENCH_BOOST: "Bench Boost",
     TRIPLE_CAPTAIN: "Triple Captain",
 }
+
+
+def compare_chips(
+    spec: OptimiserInput,
+    no_chip: TransferPlan,
+    played: dict[int, str],
+    *,
+    coming_chip: str | None = None,
+) -> ChipComparison:
+    """Solve the same problem with the chips still playable and compare it
+    with ``no_chip``, the plan for ``spec`` as given."""
+    offered = chip_windows(played, min(spec.events), coming_chip=coming_chip)
+    with_chips = optimise(replace(shortlist(spec), chips=offered)) if offered else no_chip
+    return ChipComparison(
+        plan=with_chips,
+        chip_points=_net(with_chips),
+        no_chip_points=_net(no_chip),
+        offered=offered,
+    )
 
 
 def _net(plan: TransferPlan) -> float:
@@ -473,16 +495,7 @@ async def run_plan(
     chip_comparison = None
     if chips and state is not None:
         played = await get_chip_events(client, entry_id)
-        offered = chip_windows(played, events[0], coming_chip=state.chip)
-        with_chips = plan
-        if offered:
-            with_chips = optimise(replace(shortlist(spec), chips=offered))
-        chip_comparison = ChipComparison(
-            plan=with_chips,
-            chip_points=_net(with_chips),
-            no_chip_points=_net(plan),
-            offered=offered,
-        )
+        chip_comparison = compare_chips(spec, plan, played, coming_chip=state.chip)
     versus_hold = None
     if state is not None:
         # Same squad, projections, horizon and rules; transfers forbidden.
@@ -519,6 +532,7 @@ __all__ = [
     "MARGINAL_GAIN",
     "ChipComparison",
     "chip_windows",
+    "compare_chips",
     "play_chances",
     "shortlist",
     "HoldComparison",
